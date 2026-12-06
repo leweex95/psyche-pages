@@ -1,0 +1,83 @@
+name: Publish public preview
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: psyche-pages-production
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.stage.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Stage explicitly allowed public asset
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f index.html && test ! -L index.html
+          grep -q "connect-src 'none'" index.html
+          grep -q "form-action 'none'" index.html
+          grep -q "script-src 'sha256-" index.html
+          mkdir -p public
+          install -m 0644 index.html public/index.html
+          echo "digest=$(sha256sum public/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: public
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+  verify:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      SITE: https://leweex95.github.io/psyche-pages/
+      EXPECTED_SHA: ${{ needs.build.outputs.digest }}
+    steps:
+      - name: Verify published bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5 6; do
+            if curl --fail --silent --show-error --max-time 20 "$SITE" -o /tmp/published.html &&
+               test "$(sha256sum /tmp/published.html | cut -d' ' -f1)" = "$EXPECTED_SHA"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+      - name: Capture public site desktop and mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir screenshots
+          google-chrome --headless --disable-gpu --no-sandbox --window-size=1365,900 --screenshot="$PWD/screenshots/desktop.png" "$SITE"
+          google-chrome --headless --disable-gpu --no-sandbox --window-size=390,844 --screenshot="$PWD/screenshots/mobile.png" "$SITE"
+          test -s screenshots/desktop.png
+          test -s screenshots/mobile.png
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-preview-screenshots
+          path: screenshots/
+          retention-days: 7
+          if-no-files-found: error
