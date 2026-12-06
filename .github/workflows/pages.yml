@@ -30,6 +30,13 @@ jobs:
           mkdir -p public
           install -m 0644 index.html public/index.html
           echo "digest=$(sha256sum public/index.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Verify text mode renders before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          google-chrome --headless --disable-gpu --no-sandbox --dump-dom "file://$PWD/public/index.html#text" > /tmp/preview-dom.html
+          grep -q 'What would you like to explore today?' /tmp/preview-dom.html
+          grep -q 'id="mode-text" aria-pressed="true"' /tmp/preview-dom.html
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
         with:
           path: public
@@ -73,6 +80,10 @@ jobs:
           mkdir screenshots
           google-chrome --headless --disable-gpu --no-sandbox --window-size=1365,900 --screenshot="$PWD/screenshots/desktop.png" "$SITE"
           google-chrome --headless --disable-gpu --no-sandbox --window-size=390,844 --screenshot="$PWD/screenshots/mobile.png" "$SITE"
+          google-chrome --headless --disable-gpu --no-sandbox --window-size=1365,900 --screenshot="$PWD/screenshots/text.png" "$SITE#text"
+          google-chrome --headless --disable-gpu --no-sandbox --window-size=390,844 --screenshot="$PWD/screenshots/text-mobile.png" "$SITE#text"
+          test -s screenshots/text.png
+          test -s screenshots/text-mobile.png
           test -s screenshots/desktop.png
           test -s screenshots/mobile.png
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
