@@ -78,14 +78,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir screenshots
-          google-chrome --headless --disable-gpu --no-sandbox --window-size=1365,900 --screenshot="$PWD/screenshots/desktop.png" "$SITE"
-          google-chrome --headless --disable-gpu --no-sandbox --window-size=390,844 --screenshot="$PWD/screenshots/mobile.png" "$SITE"
-          google-chrome --headless --disable-gpu --no-sandbox --window-size=1365,900 --screenshot="$PWD/screenshots/text.png" "$SITE#text"
-          google-chrome --headless --disable-gpu --no-sandbox --window-size=390,844 --screenshot="$PWD/screenshots/text-mobile.png" "$SITE#text"
-          test -s screenshots/text.png
-          test -s screenshots/text-mobile.png
-          test -s screenshots/desktop.png
-          test -s screenshots/mobile.png
+          capture() {
+            local name="$1" size="$2" url="$3" profile
+            for attempt in 1 2 3; do
+              profile="$(mktemp -d)"
+              if timeout 45 google-chrome --headless --disable-gpu --no-sandbox --no-first-run --user-data-dir="$profile" --window-size="$size" --screenshot="$PWD/screenshots/$name.png" "$url" && test -s "screenshots/$name.png"; then
+                return 0
+              fi
+            done
+            return 1
+          }
+          capture desktop 1365,900 "$SITE"
+          capture mobile 390,844 "$SITE"
+          capture text 1365,900 "${SITE}#text"
+          capture text-mobile 390,844 "${SITE}#text"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: public-preview-screenshots
