@@ -43,7 +43,7 @@ test("real Worker runtime and SQLite binding: fail closed, login state, bridge p
   assert.match(login.headers.location,/github\.com\/login\/oauth\/authorize/);
   assert.match(login.headers["set-cookie"][0],/HttpOnly/);
   const failed=await request("/auth/callback?code=fixture&state="+"A".repeat(43),{headers:{Cookie:"__Host-psyche_oauth="+"B".repeat(43)}});
-  assert.equal(failed.headers.location,"/?login=failed");
+  assert.equal(failed.headers.location,"/?login=failed&reason=state-invalid");
   const poll=await request("/bridge/poll",{method:"POST",headers:{Authorization:"Bearer "+fixtureEnv.PSYCHE_BRIDGE_TOKEN,"Content-Type":"application/json"},body:'{"protocol":1}'});
   assert.equal(poll.status,200);
   assert.deepEqual(JSON.parse(poll.text),{protocol:1,command:null});

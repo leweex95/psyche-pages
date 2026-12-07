@@ -24,14 +24,14 @@ export function fixture(overrides={}) {
     return {toArray:()=>rows};
   }};
   const calls=[];
-  const data={id:123456,scope:"",failure:null};
+  const data={id:123456,scope:"",failure:null,tokenError:null,tokenStatus:200,identityStatus:200,expiring:false};
   const githubFetch=async(url,options)=>{
     calls.push({url,options});
     if(data.failure)throw Error(data.failure);
     if(url==="https://github.com/login/oauth/access_token")return Response.json({
-      access_token:"gho_fixtureToken",scope:data.scope,token_type:"bearer",
-    });
-    if(url==="https://api.github.com/user")return Response.json({id:data.id,login:"fixture"});
+      ...(data.tokenError?{error:data.tokenError,error_description:"synthetic-private-marker"}:{access_token:"gho_fixtureToken",scope:data.scope,token_type:"bearer",...(data.expiring?{expires_in:28800,refresh_token:"ghr_fixtureNeverStore",refresh_token_expires_in:15897600}:{})}),
+    },{status:data.tokenStatus});
+    if(url==="https://api.github.com/user")return Response.json({id:data.id,login:"fixture"},{status:data.identityStatus});
     throw Error("Unexpected upstream");
   };
   const env={...fixtureEnv,...overrides};

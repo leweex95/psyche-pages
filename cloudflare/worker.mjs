@@ -103,26 +103,45 @@ const keys = (value,expected) => Object.keys(value).sort().join(",") === expecte
 
 // Only the two hard-coded GitHub endpoints are reachable. OAuth access tokens
 // are used once to identify the user and are never stored, forwarded or logged.
+const TOKEN_ERRORS = Object.freeze({
+  incorrect_client_credentials:"client-credentials",
+  redirect_uri_mismatch:"redirect-uri",
+  bad_verification_code:"verification-code",
+  unverified_user_email:"unverified-email",
+  invalid_grant:"verification-code",
+});
+function tokenError(value) {
+  return typeof value==="string" && Object.hasOwn(TOKEN_ERRORS,value) ? TOKEN_ERRORS[value] : "token-exchange";
+}
 async function githubIdentity(env, code, verifier, githubFetch = fetch) {
-  const tokenRes = await githubFetch("https://github.com/login/oauth/access_token", {
-    method:"POST", redirect:"error", signal:AbortSignal.timeout(10000),
-    headers:{Accept:"application/json","Content-Type":"application/x-www-form-urlencoded"},
-    body:new URLSearchParams({client_id:env.GITHUB_CLIENT_ID,client_secret:env.GITHUB_CLIENT_SECRET,
-      code,code_verifier:verifier,redirect_uri:validOrigin(env)+"/auth/callback"}),
-  });
-  if(!tokenRes.ok) return null;
-  const token=await tokenRes.json();
-  if(token.error || typeof token.access_token!=="string" || token.access_token.length>512 ||
-     !/^[A-Za-z0-9_]+$/.test(token.access_token) || token.scope !== "" ||
-     String(token.token_type).toLowerCase()!=="bearer") return null;
-  const userRes=await githubFetch("https://api.github.com/user",{
-    redirect:"error",signal:AbortSignal.timeout(10000),
-    headers:{Accept:"application/vnd.github+json","Authorization":"Bearer "+token.access_token,
-      "User-Agent":"Psyche-Private-Workspace","X-GitHub-Api-Version":"2022-11-28"},
-  });
-  if(!userRes.ok) return null;
-  const user=await userRes.json();
-  return Number.isSafeInteger(user.id)&&user.id>0 ? String(user.id) : null;
+  let tokenRes,token;
+  try {
+    tokenRes=await githubFetch("https://github.com/login/oauth/access_token", {
+      method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+      headers:{Accept:"application/json","Content-Type":"application/x-www-form-urlencoded","User-Agent":"Psyche-Private-Workspace"},
+      body:new URLSearchParams({client_id:env.GITHUB_CLIENT_ID,client_secret:env.GITHUB_CLIENT_SECRET,
+        code,code_verifier:verifier,redirect_uri:validOrigin(env)+"/auth/callback"}),
+    });
+    token=await tokenRes.json();
+  } catch {return {failure:"token-service"};}
+  if(token?.error) return {failure:tokenError(token.error)};
+  if(!tokenRes.ok) return {failure:"token-exchange"};
+  if(!token || typeof token.access_token!=="string" || token.access_token.length>512 ||
+     !/^[A-Za-z0-9_]+$/.test(token.access_token) || String(token.token_type).toLowerCase()!=="bearer") return {failure:"token-format"};
+  // Expiring-token responses can contain refresh_token/expires_in. Never
+  // store or use the refresh token. Reject all granted repository/user scopes.
+  if(token.scope!=="") return {failure:"unexpected-scope"};
+  let user;
+  try {
+    const userRes=await githubFetch("https://api.github.com/user",{
+      redirect:"error",signal:AbortSignal.timeout(10000),
+      headers:{Accept:"application/vnd.github+json","Authorization":"Bearer "+token.access_token,
+        "User-Agent":"Psyche-Private-Workspace","X-GitHub-Api-Version":"2022-11-28"},
+    });
+    if(!userRes.ok) return {failure:"identity-service"};
+    user=await userRes.json();
+  } catch {return {failure:"identity-service"};}
+  return Number.isSafeInteger(user?.id)&&user.id>0 ? {owner:String(user.id)} : {failure:"identity-service"};
 }
 
 export class Control {
@@ -196,17 +215,22 @@ export class Control {
     if(path==="/auth/callback") {
       if(request.method!=="GET") return method(request);
       const clear=[cookie(OAUTH_COOKIE,"",0)];
+      const fail=reason=>redirect(request,"/?login=failed&reason="+reason,clear);
       const binding=getCookie(request,OAUTH_COOKIE),state=url.searchParams.get("state"),code=url.searchParams.get("code");
-      if(!binding||url.searchParams.getAll("state").length!==1||url.searchParams.getAll("code").length!==1||
-         !TOKEN.test(state||"")||!code||!/^[A-Za-z0-9_-]{1,256}$/.test(code)||url.searchParams.has("error")) return redirect(request,"/?login=failed",clear);
+      if(url.searchParams.has("error")) return fail("authorization-declined");
+      if(!binding) return fail("browser-cookie");
+      if(url.searchParams.getAll("state").length!==1||url.searchParams.getAll("code").length!==1||
+         !TOKEN.test(state||"")||!code||!/^[A-Za-z0-9_-]{1,256}$/.test(code)) return fail("callback-invalid");
       const stateHash=await digest(state),bindingHash=await digest(binding);
       // DELETE ... RETURNING consumes matching state exactly once, before any
       // external request. Invalid cookie binding cannot consume another login.
       const txn=this.row("DELETE FROM oauth WHERE state=? AND binding=? AND expires>? RETURNING verifier",stateHash,bindingHash,now);
-      if(!txn) return redirect(request,"/?login=failed",clear);
-      let owner=null;
-      try{owner=await githubIdentity(env,code,txn.verifier,this.githubFetch);}catch{}
-      if(owner!==env.PSYCHE_GITHUB_USER_ID) return redirect(request,"/?login=failed",clear);
+      if(!txn) return fail("state-invalid");
+      let identity;
+      try{identity=await githubIdentity(env,code,txn.verifier,this.githubFetch);}catch{return fail("token-service");}
+      if(identity.failure) return fail(identity.failure);
+      const owner=identity.owner;
+      if(owner!==env.PSYCHE_GITHUB_USER_ID) return fail("account-mismatch");
       const session=randomToken(),sessionHash=await digest(session);
       const old=getCookie(request,SESSION_COOKIE);
       if(old){const oldHash=await digest(old);this.sql.exec("DELETE FROM sessions WHERE token=?",oldHash);}
@@ -229,7 +253,7 @@ export class Control {
     }
     // Login and a content-free stylesheet are the only public UI routes.
     if(path==="/styles.css" && ["GET","HEAD"].includes(request.method)) return respond(request,200,CSS,"text/css; charset=utf-8");
-    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML:url.searchParams.get("login")==="failed"?LOGIN_FAILED:LOGIN);
+    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML:url.searchParams.get("login")==="failed"?LOGIN_FAILED(url.searchParams.get("reason")):LOGIN);
     if(!session) return deny(request);
     if(path==="/app.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,JS,"text/javascript; charset=utf-8");
     if(path==="/api/status" && ["GET","HEAD"].includes(request.method)) return json(request,200,{
