@@ -62,14 +62,14 @@ test("duplicate query, expired state, concurrent replay and wrong owner fail clo
  assert.equal((await f.finish(tx,{},"&state="+tx.state)).headers.get("location"),"/?login=failed&reason=callback-invalid");
  assert.equal(f.calls.length,0);
  f.db.prepare("UPDATE oauth SET expires=0").run();
- assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed");
+ assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed&reason=state-invalid");
  assert.equal(f.calls.length,0);
  tx=await f.begin();
  const res=await Promise.all([f.finish(tx),f.finish(tx)]);
  assert.equal(res.filter(r=>r.headers.get("location")==="/").length,1);
  assert.equal(f.calls.length,2);
  tx=await f.begin();f.data.id=999;
- assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed");
+ assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed&reason=account-mismatch");
  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n,1);
 });
 test("unexpected GitHub scope and upstream failure do not create sessions",async()=>{
