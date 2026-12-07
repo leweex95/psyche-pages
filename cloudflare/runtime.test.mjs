@@ -53,6 +53,22 @@ test("real Worker runtime and SQLite binding: fail closed, login state, bridge p
   const privateStatus=await request("/api/status",{headers:{Cookie:session}});
   assert.equal(privateStatus.status,200);
   assert.equal(JSON.parse(privateStatus.text).authenticated,true);
+  // Actual Durable Object SQL + alarm scheduling, not merely Node SQLite.
+  const agentHeaders={Authorization:"Bearer "+fixtureEnv.PSYCHE_BRIDGE_TOKEN,"Content-Type":"application/json"};
+  const workspacePoll=await request("/bridge/workspace/poll",{method:"POST",headers:agentHeaders,body:'{"protocol":2,"busy":false}'});
+  assert.equal(workspacePoll.status,200);
+  const id="Q".repeat(43),expires=Date.now()+60000,packet={nonce:"A".repeat(16),cipher:"B".repeat(43)};
+  const browserHeaders={Origin:origin,Cookie:session,"Content-Type":"application/json"};
+  const submit=await request("/api/workspace/submit",{method:"POST",headers:browserHeaders,body:JSON.stringify({id,expires,packet})});
+  assert.equal(submit.status,202,"Native relay submit failed: "+submit.text);
+  const claim=await request("/bridge/workspace/poll",{method:"POST",headers:agentHeaders,body:'{"protocol":2,"busy":false}'});
+  assert.equal(JSON.parse(claim.text).job.id,id);
+  const complete=await request("/bridge/workspace/result",{method:"POST",headers:agentHeaders,body:JSON.stringify({protocol:2,id,expires,packet})});
+  assert.equal(complete.status,200);
+  const result=await request("/api/workspace/result",{method:"POST",headers:browserHeaders,body:JSON.stringify({id})});
+  assert.equal(JSON.parse(result.text).state,"done");
+  const consume=await request("/api/workspace/consume",{method:"POST",headers:browserHeaders,body:JSON.stringify({id})});
+  assert.equal(consume.status,200);
   const poll=await request("/bridge/poll",{method:"POST",headers:{Authorization:"Bearer "+fixtureEnv.PSYCHE_BRIDGE_TOKEN,"Content-Type":"application/json"},body:'{"protocol":1}'});
   assert.equal(poll.status,200);
   assert.deepEqual(JSON.parse(poll.text),{protocol:1,command:null});

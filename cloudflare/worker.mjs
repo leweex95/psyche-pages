@@ -1,4 +1,6 @@
 import { HTML, CSS, LOGIN, LOGIN_FAILED, JS } from "./shell.mjs";
+import { RemoteRelay } from "./relay.mjs";
+import { WORKSPACE_JS, WORKSPACE_HTML, WORKSPACE_CSS, WORKSPACE_CRYPTO } from "./workspace.mjs";
 
 const SESSION_SECONDS = 3600;
 const OAUTH_SECONDS = 300;
@@ -77,7 +79,7 @@ function emptyForm(request) {
   const size = request.headers.get("Content-Length");
   return !size || size === "0";
 }
-async function smallJSON(request) {
+async function smallJSON(request,maxBytes=1024) {
   if ((request.headers.get("Content-Type")||"").split(";")[0].trim() !== "application/json") throw Error("type");
   const reader = request.body?.getReader();
   if (!reader) throw Error("body");
@@ -88,7 +90,7 @@ async function smallJSON(request) {
       const {done,value}=await reader.read();
       if(done) break;
       length+=value.byteLength;
-      if(length>1024) { await reader.cancel(); throw Error("size"); }
+      if(length>maxBytes) { await reader.cancel(); throw Error("size"); }
       data.push(value);
     }
   } finally { reader.releaseLock(); }
@@ -152,13 +154,16 @@ async function githubIdentity(env, code, verifier, githubFetch = (url,options)=>
 
 export class Control {
   constructor(state,env,githubFetch) {
+    this.storage=state.storage;
     this.sql=state.storage.sql;
     this.env=env;
     this.githubFetch=githubFetch;
     this.sql.exec("CREATE TABLE IF NOT EXISTS oauth (state TEXT PRIMARY KEY, binding TEXT NOT NULL, verifier TEXT NOT NULL, expires INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS bridge (singleton INTEGER PRIMARY KEY CHECK(singleton=1), seen INTEGER NOT NULL, ping TEXT, expires INTEGER, acknowledged INTEGER)");
+    this.relay=new RemoteRelay(this.storage,this.sql,env.PSYCHE_GITHUB_USER_ID);
   }
+  async alarm(){await this.relay.alarm();}
   row(query,...args) {return this.sql.exec(query,...args).toArray()[0]||null;}
   prune(now) {
     this.sql.exec("DELETE FROM oauth WHERE expires <= ?",now);
@@ -174,7 +179,7 @@ export class Control {
   bridgeStatus(now) {
     const row=this.row("SELECT seen,ping,expires,acknowledged FROM bridge WHERE singleton=1");
     return {online:!!row && now-row.seen>=0 && now-row.seen<BRIDGE_LEASE_MS,
-      protocol:1,ping:!row?.ping?"idle":row.acknowledged?"passed":row.expires>now?"pending":"expired"};
+      protocol:1,workspace:this.relay.online(now),ping:!row?.ping?"idle":row.acknowledged?"passed":row.expires>now?"pending":"expired"};
   }
   async bridge(request,path,now) {
     if(request.method!=="POST") return method(request);
@@ -184,8 +189,11 @@ export class Control {
     // identity forwarded from an external client is used on these routes.
     if(request.headers.has("Origin")||request.headers.has("Cookie")) return deny(request);
     let body;
-    try{body=await smallJSON(request);}catch{return json(request,400,{error:"Invalid bridge message."});}
+    const remote=path==="/bridge/workspace/poll"||path==="/bridge/workspace/result";
+    try{body=await smallJSON(request,remote?960000:1024);}catch{return json(request,400,{error:"Invalid bridge message."});}
+    if(remote){const [status,result]=path.endsWith("/poll")?this.relay.poll(body,Date.now()):this.relay.complete(body,Date.now());return json(request,status,result);}
     if(path==="/bridge/poll" && keys(body,["protocol"]) && body.protocol===1) {
+      this.sql.exec("DELETE FROM remote_lease WHERE singleton=1");
       this.sql.exec("INSERT INTO bridge(singleton,seen) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET seen=excluded.seen",now);
       const row=this.row("SELECT ping,expires,acknowledged FROM bridge WHERE singleton=1");
       const command=row?.ping && row.expires>now && !row.acknowledged ? {op:"ping",id:row.ping} : null;
@@ -202,7 +210,7 @@ export class Control {
   async fetch(request) {
     const env=this.env,url=new URL(request.url),path=url.pathname,now=Date.now();
     if(!configured(env)||url.origin!==validOrigin(env)) return unavailable(request);
-    if(path==="/bridge/poll"||path==="/bridge/ack") return this.bridge(request,path,now);
+    if(["/bridge/poll","/bridge/ack","/bridge/workspace/poll","/bridge/workspace/result"].includes(path)) return this.bridge(request,path,now);
     if(path==="/auth/login") {
       if(request.method!=="POST") return method(request);
       if(!sameOrigin(request,env)||!emptyForm(request)) return deny(request);
@@ -254,17 +262,29 @@ export class Control {
       if(session) {
         if(path==="/auth/logout-all") this.sql.exec("DELETE FROM sessions WHERE owner=?",env.PSYCHE_GITHUB_USER_ID);
         else this.sql.exec("DELETE FROM sessions WHERE token=?",session);
+        this.relay.prune(Date.now());
       }
       return redirect(request,"/",[cookie(SESSION_COOKIE,"",0),cookie(OAUTH_COOKIE,"",0)]);
     }
     // Login and a content-free stylesheet are the only public UI routes.
-    if(path==="/styles.css" && ["GET","HEAD"].includes(request.method)) return respond(request,200,CSS,"text/css; charset=utf-8");
-    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML:url.searchParams.get("login")==="failed"?LOGIN_FAILED(url.searchParams.get("reason")):LOGIN);
+    if(path==="/styles.css" && ["GET","HEAD"].includes(request.method)) return respond(request,200,CSS+WORKSPACE_CSS,"text/css; charset=utf-8");
+    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML.replace("</main>",WORKSPACE_HTML+"</main>").replace("</head>",'<script type="module" src="/workspace.js"></script></head>'):url.searchParams.get("login")==="failed"?LOGIN_FAILED(url.searchParams.get("reason")):LOGIN);
     if(!session) return deny(request);
+    if(path==="/workspace-crypto.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,WORKSPACE_CRYPTO,"text/javascript; charset=utf-8");
+    if(path==="/workspace.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,WORKSPACE_JS,"text/javascript; charset=utf-8");
     if(path==="/app.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,JS,"text/javascript; charset=utf-8");
     if(path==="/api/status" && ["GET","HEAD"].includes(request.method)) return json(request,200,{
-      authenticated:true,backend:this.bridgeStatus(now),credentials_enabled:false,conversations_enabled:false,
+      authenticated:true,backend:this.bridgeStatus(now),credentials_enabled:this.relay.online(now),conversations_enabled:this.relay.online(now),
     });
+    if(["/api/workspace/submit","/api/workspace/result","/api/workspace/consume"].includes(path)) {
+      if(request.method!=="POST")return method(request);
+      if(!sameOrigin(request,env))return deny(request);
+      let body;try{body=await smallJSON(request,path.endsWith("/submit")?960000:1024);}catch{return json(request,400,{error:"Invalid encrypted request."});}
+      if(!(await this.session(request,Date.now())))return deny(request);
+      const at=Date.now();
+      const [status,result]=path.endsWith("/submit")?await this.relay.submit(session,body,at):path.endsWith("/result")?this.relay.result(session,body,at):this.relay.consume(session,body,at);
+      return json(request,status,result);
+    }
     if(path==="/api/bridge/ping") {
       if(request.method!=="POST") return method(request);
       if(!sameOrigin(request,env)) return deny(request);

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import worker,{digest} from "./worker.mjs";
+import {WORKSPACE_CRYPTO} from "./workspace.mjs";
 import {fixture,fixtureEnv,origin,req,cookieValue,authCookie,oauthCookie} from "./fixture.mjs";
 
 test("missing configuration and alternate hosts fail closed",async()=>{
@@ -197,4 +198,63 @@ test("redirects are blocked on both GitHub endpoints without following or creati
  assert.equal((await f.finish(await f.begin())).headers.get("location"),"/?login=failed&reason=identity-redirect");
  assert.equal(f.calls.length,before+2);
  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n,0);
+});
+
+test("opaque workspace relay requires both session and bridge credential, claim is once and ciphertext expires",async()=>{
+ const f=fixture(),session=await f.login(),other=await f.login();
+ const headers={Cookie:session},otherHeaders={Cookie:other};
+ const cryptoModule=await import("data:text/javascript;base64,"+Buffer.from(WORKSPACE_CRYPTO).toString("base64"));
+ const key=await cryptoModule.importKey(Buffer.from(Array.from({length:32},(_,i)=>i)).toString("base64url"));
+ const id=cryptoModule.identifier(),expires=Date.now()+60000;
+ const plaintext={path:"/api/remote-settings-save",body:{key:"synthetic-secret-marker"}};
+ const packet=await cryptoModule.seal(key,"request",id,expires,plaintext);
+ const body={id,expires,packet};
+ assert.doesNotMatch(JSON.stringify(body),/synthetic-secret-marker|remote-settings/);
+ assert.equal((await f.post("/api/workspace/submit",body,{})).status,403);
+ assert.equal((await f.post("/api/workspace/submit",body,headers)).status,503);
+ assert.equal((await f.agent("/bridge/workspace/poll",{protocol:2,busy:false},{Authorization:"Bearer "+"X".repeat(43)})).status,403);
+ assert.equal((await f.agent("/bridge/workspace/poll",{protocol:2,busy:false},{Origin:origin})).status,403);
+ assert.equal((await f.agent("/bridge/workspace/poll",{protocol:2,busy:false})).status,200);
+ assert.equal((await f.post("/api/workspace/submit",{...body,path:"/api/turn"},headers)).status,400);
+ assert.equal((await f.post("/api/workspace/submit",body,{...headers,Origin:"https://evil.invalid"})).status,403);
+ assert.equal((await f.post("/api/workspace/submit",body,headers)).status,202);
+ assert.equal((await f.post("/api/workspace/submit",body,headers)).status,409);
+ assert.equal((await f.post("/api/workspace/result",{id},otherHeaders)).status,404);
+ assert.equal((await f.post("/api/workspace/result",{id},headers)).status,200);
+ const claim=await(await f.agent("/bridge/workspace/poll",{protocol:2,busy:false})).json();
+ assert.deepEqual(claim.job,body);
+ assert.equal((await(await f.agent("/bridge/workspace/poll",{protocol:2,busy:false})).json()).job,null);
+ assert.equal(f.db.prepare("SELECT cipher FROM remote_jobs WHERE id=?").get(id).cipher,null);
+ assert.deepEqual(await cryptoModule.unseal(key,"request",id,expires,claim.job.packet),plaintext);
+ const response=await cryptoModule.seal(key,"response",id,expires,{ok:true,data:{marker:"synthetic-private-result"}});
+ const resultBody={protocol:2,id,expires,packet:response};
+ assert.equal((await f.agent("/bridge/workspace/result",resultBody)).status,200);
+ assert.equal((await f.agent("/bridge/workspace/result",resultBody)).status,200);
+ const result=await(await f.post("/api/workspace/result",{id},headers)).json();
+ assert.doesNotMatch(JSON.stringify(result),/synthetic-private-result/);
+ assert.equal((await cryptoModule.unseal(key,"response",id,expires,result.packet)).data.marker,"synthetic-private-result");
+ await assert.rejects(cryptoModule.unseal(key,"request",id,expires,result.packet));
+ await f.post("/api/workspace/consume",{id},headers);
+ assert.equal((await f.post("/api/workspace/result",{id},headers)).status,404);
+ // Logout removes queued requests before execution.
+ const nextId=cryptoModule.identifier(),next={id:nextId,expires,packet:await cryptoModule.seal(key,"request",nextId,expires,plaintext)};
+ assert.equal((await f.post("/api/workspace/submit",next,headers)).status,202);
+ await f.request("/auth/logout",{method:"POST",headers:{Origin:origin,Cookie:session}});
+ assert.equal((await(await f.agent("/bridge/workspace/poll",{protocol:2,busy:false})).json()).job,null);
+ assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM remote_jobs").get().n,0);
+ // Expiry cleanup and session ownership must not depend on browser consumption.
+ const lastId=cryptoModule.identifier(),last={id:lastId,expires,packet:await cryptoModule.seal(key,"request",lastId,expires,plaintext)};
+ assert.equal((await f.post("/api/workspace/submit",last,otherHeaders)).status,202);
+ f.db.prepare("UPDATE remote_jobs SET expires=0").run();
+ await f.control.alarm();
+ assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM remote_jobs").get().n,0);
+});
+
+test("workspace assets and data routes never appear before OAuth",async()=>{
+ const f=fixture();
+ const root=await f.request("/");
+ assert.doesNotMatch(await root.text(),/Unlock encrypted workspace|Provider setup|Your essay/);
+ for(const path of ["/workspace.js","/workspace-crypto.js","/api/workspace/submit","/api/workspace/result","/api/workspace/consume"]){
+  assert.equal((await f.request(path)).status,403);
+ }
 });
