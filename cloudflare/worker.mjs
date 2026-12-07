@@ -32,7 +32,9 @@ export function respond(request, status, content, type = "text/plain; charset=ut
   return new Response(request.method === "HEAD" ? null : content, { status, headers });
 }
 const json = (r,s,b) => respond(r,s,JSON.stringify(b),"application/json; charset=utf-8");
-const html = (r,s,b) => respond(r,s,b,"text/html; charset=utf-8");
+// Preserve Origin on same-origin HTML form submissions; suppress referrers
+// entirely on OAuth callbacks, redirects, API responses and external navigation.
+const html = (r,s,b) => respond(r,s,b,"text/html; charset=utf-8",{"Referrer-Policy":"same-origin"});
 const redirect = (r,location,cookies=[]) => respond(r,303,"",undefined,{Location:location,cookies});
 const deny = r => json(r,403,{error:"Access denied."});
 const unavailable = r => json(r,503,{error:"Workspace not configured or temporarily unavailable."});

@@ -16,6 +16,7 @@ test("public login is content-free; private routes deny forged Access headers an
  const root=await f.request("/");
  assert.equal(root.status,200);assert.match(await root.text(),/Continue with GitHub/);
  assert.match(root.headers.get("cache-control"),/no-store/);
+ assert.equal(root.headers.get("referrer-policy"),"same-origin");
  assert.match(root.headers.get("content-security-policy"),/frame-ancestors 'none'/);
  assert.equal(root.headers.get("access-control-allow-origin"),null);
  for(const path of ["/api/status","/app.js","/api/bridge/ping","/api/turn","/worker.mjs","/.env"]){
@@ -43,6 +44,7 @@ test("login CSRF, PKCE S256, no repository scope, fixed callback and single-use 
  assert.equal(wrong.headers.get("location"),"/?login=failed");assert.equal(f.calls.length,0);
  const done=await f.finish(tx);
  assert.equal(done.headers.get("location"),"/");
+ assert.equal(done.headers.get("referrer-policy"),"no-referrer");
  const session=cookieValue(done,authCookie);
  assert.ok(session);
  assert.match(done.headers.getSetCookie().find(x=>x.startsWith(authCookie)),/Max-Age=3600; Secure; HttpOnly; SameSite=Lax/);
