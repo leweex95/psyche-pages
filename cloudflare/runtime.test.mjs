@@ -1,26 +1,55 @@
-// Real local workerd/SQLite Durable Object test: no account credentials.
+// Real local workerd/SQLite test via the supported Wrangler dev command.
+// All bindings are synthetic. TLS verification is bypassed ONLY for this
+// ephemeral loopback test server's self-signed certificate.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {Miniflare} from "miniflare";
+import {spawn} from "node:child_process";
+import https from "node:https";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {fixtureEnv,origin} from "./fixture.mjs";
 
-test("real Worker runtime and SQLite binding: fail closed, login state, bridge polling",async()=>{
- const mf=new Miniflare({workers:[{name:"psyche-private",modules:true,scriptPath:"worker.mjs",compatibilityDate:"2026-12-01",
-  bindings:fixtureEnv,durableObjects:{CONTROL:{className:"Control",useSQLite:true}}}]});
+test("real Worker runtime and SQLite binding: fail closed, login state, bridge polling",{timeout:90000},async()=>{
+ const state=await mkdtemp(join(tmpdir(),"psyche-workerd-"));
+ const port=8789;
+ const args=["dev","--local","--ip","127.0.0.1","--port",String(port),"--local-protocol","https",
+  "--local-upstream",new URL(origin).hostname,"--persist-to",state];
+ for(const [key,value] of Object.entries(fixtureEnv))args.push("--var",key+":"+value);
+ const proc=spawn("./node_modules/.bin/wrangler",args,{env:{...process.env,WRANGLER_SEND_METRICS:"false"},stdio:["ignore","pipe","pipe"]});
+ let logs="";
+ proc.stdout.on("data",b=>{logs=(logs+b).slice(-6000)});
+ proc.stderr.on("data",b=>{logs=(logs+b).slice(-6000)});
+ const request=(path,{method="GET",headers={},body}={})=>new Promise((resolve,reject)=>{
+  const req=https.request({hostname:"127.0.0.1",port,path,method,
+    headers:{Host:new URL(origin).hostname,...headers},rejectUnauthorized:false,timeout:3000},res=>{
+    const chunks=[];res.on("data",b=>chunks.push(b));res.on("end",()=>resolve({
+      status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString("utf8"),
+    }));
+  });req.on("error",reject);req.on("timeout",()=>req.destroy(Error("timeout")));req.end(body);
+ });
  try{
-  const request=(path,options={})=>mf.dispatchFetch(origin+path,options);
-  const response=await request("/");
-  assert.equal(response.status,200);
-  assert.match(await response.text(),/Continue with GitHub/);
+  let response;
+  for(let i=0;i<60;i++){
+   if(proc.exitCode!==null)break;
+   try{response=await request("/");break;}catch{await new Promise(r=>setTimeout(r,500));}
+  }
+  assert.ok(response,"Wrangler dev did not start: "+logs);
+  assert.equal(response.status,200,"Unexpected local response: "+response.text+"\n"+logs);
+  assert.match(response.text,/Continue with GitHub/);
   assert.equal((await request("/api/status")).status,403);
-  const login=await request("/auth/login",{method:"POST",redirect:"manual",headers:{Origin:origin}});
+  const login=await request("/auth/login",{method:"POST",headers:{Origin:origin}});
   assert.equal(login.status,303);
-  assert.match(login.headers.get("location"),/github\.com\/login\/oauth\/authorize/);
-  assert.match(login.headers.get("set-cookie"),/HttpOnly/);
-  const failed=await request("/auth/callback?code=fixture&state="+"A".repeat(43),{redirect:"manual",headers:{Cookie:"__Host-psyche_oauth="+"B".repeat(43)}});
-  assert.equal(failed.headers.get("location"),"/?login=failed");
+  assert.match(login.headers.location,/github\.com\/login\/oauth\/authorize/);
+  assert.match(login.headers["set-cookie"][0],/HttpOnly/);
+  const failed=await request("/auth/callback?code=fixture&state="+"A".repeat(43),{headers:{Cookie:"__Host-psyche_oauth="+"B".repeat(43)}});
+  assert.equal(failed.headers.location,"/?login=failed");
   const poll=await request("/bridge/poll",{method:"POST",headers:{Authorization:"Bearer "+fixtureEnv.PSYCHE_BRIDGE_TOKEN,"Content-Type":"application/json"},body:'{"protocol":1}'});
   assert.equal(poll.status,200);
-  assert.deepEqual(await poll.json(),{protocol:1,command:null});
- }finally{await mf.dispose();}
+  assert.deepEqual(JSON.parse(poll.text),{protocol:1,command:null});
+ }finally{
+  if(proc.exitCode===null){proc.kill("SIGTERM");await Promise.race([new Promise(r=>proc.once("exit",r)),new Promise(r=>setTimeout(r,3000))]);}
+  if(proc.exitCode===null)proc.kill("SIGKILL");
+  await rm(state,{recursive:true,force:true});
+ }
 });

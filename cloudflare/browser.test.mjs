@@ -3,6 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import {mkdir} from "node:fs/promises";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 import {chromium} from "playwright";
 import {fixture,origin,authCookie} from "./fixture.mjs";
 
@@ -23,6 +25,7 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
  });
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
  const url="http://127.0.0.1:"+server.address().port;
+ const pythonStep=async()=>JSON.parse((await promisify(execFile)("python3",["bridge-fixture.py",url],{timeout:10000})).stdout).acknowledged;
  const output=process.env.PSYCHE_SCREENSHOTS||"/tmp/psyche-screenshots";await mkdir(output,{recursive:true});
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:["--no-sandbox"]});
  try{
@@ -36,14 +39,13 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
    const session=await f.login();
    await context.addCookies([{name:authCookie,value:session.split("=")[1],url,httpOnly:true,sameSite:"Lax"}]);
    await page.reload();await page.getByText("Your private workspace").waitFor();
-   await f.agent("/bridge/poll",{protocol:1});
+   assert.equal(await pythonStep(),false);
    await page.locator("#refresh").click();
    await page.locator("#bridge-state").getByText("Connected",{exact:true}).waitFor();
    await page.locator("#ping").click();
-   let cmd;
-   for(let i=0;i<20;i++){cmd=(await(await f.agent("/bridge/poll",{protocol:1})).json()).command;if(cmd)break;await new Promise(r=>setTimeout(r,50));}
-   assert.equal(cmd?.op,"ping");
-   assert.equal((await f.agent("/bridge/ack",{protocol:1,id:cmd.id})).status,200);
+   let acknowledged=false;
+   for(let i=0;i<20;i++){acknowledged=await pythonStep();if(acknowledged)break;await new Promise(r=>setTimeout(r,50));}
+   assert.equal(acknowledged,true);
    await page.locator("#refresh").click();
    await page.locator("#ping-state").getByText("Passed",{exact:true}).waitFor();
    await page.screenshot({path:output+"/workspace-"+name+".png",fullPage:true});

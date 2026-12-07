@@ -15,7 +15,7 @@ Two isolated deployment targets:
    - GITHUB_CLIENT_SECRET: OAuth app Client Secret
    - PSYCHE_BRIDGE_TOKEN: a random 32-byte URL-safe token (43 characters), generated on your Windows computer with python -c "import secrets; print(secrets.token_urlsafe(32))". Keep it private; enter the same token into the local bridge setup prompt.
 4. Save/deploy. The SQLite-backed Durable Object Control is created by the Wrangler migration. No manual database creation, public inbound port, custom domain, Zero Trust, or VPC service is needed. Leave Cloudflare observability disabled, previews disabled and GitHub 2FA enabled.
-5. On the Windows checkout of psyche, update the repository and run start-psyche.cmd --bridge. First run prompts for the production URL and bridge token (hidden input), stores them using Windows DPAPI for your account, and starts the outbound-only bridge. Subsequent runs reuse the encrypted configuration. To rotate credentials run start-psyche.cmd --bridge --configure and update the Worker secret.
+5. On the Windows checkout of psyche, update the repository and double-click start-private-psyche.cmd (or run start-psyche.cmd --bridge). First run prompts for the production URL and bridge token (hidden input), stores them using Windows DPAPI for your account, and starts the outbound-only bridge. Subsequent runs reuse the encrypted configuration and open the private website after the first successful connection. To rotate credentials run start-psyche.cmd --bridge --configure and update the Worker secret.
 6. In an incognito browser visit the Worker, sign in with GitHub, verify unauthorized accounts cannot see the workspace, then run the synthetic connection test. Stop the bridge and verify it goes offline within the lease; restart and verify reconnect. Check direct /api/status without a session gives 403; try sign-out and sign-out-all. Do not enter real information until later milestones and independent privacy/security acceptance.
 
 ## Security and cost boundary
@@ -24,4 +24,4 @@ The login page is public, but all private routes require a live opaque session (
 
 ## Verification
 
-From cloudflare/ with Node 22+, node --test worker.test.mjs. CI also runs Wrangler dry-run, local workerd SQLite smoke test and synthetic Chromium desktop/mobile flow. Test harnesses and fake identities are not imported by the deployed Worker. Account setup and actual OAuth/backend verification are separate gates.
+From cloudflare/ with Node 22+, node --test worker.test.mjs. CI also runs Wrangler dry-run, local workerd SQLite smoke test and synthetic Chromium desktop/mobile flow with the pinned companion Python bridge client over loopback. Test harnesses and fake identities are not imported by the deployed Worker. Account setup and actual OAuth/backend verification are separate gates.
