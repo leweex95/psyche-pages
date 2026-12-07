@@ -2,6 +2,8 @@
 // synthetic connectivity challenge until the later provider and data gates.
 export const LOGIN = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Psyche · private access</title><link rel="stylesheet" href="/styles.css"></head><body class="login"><main class="login-main"><section class="panel login-panel"><div class="brand">Psyche<span>.</span></div><p class="eyebrow">PRIVATE WORKSPACE</p><h1>Sign in to Psyche</h1><p>Access is restricted to the configured owner of this workspace. GitHub is used only to verify your account identity.</p><form action="/auth/login" method="post"><button class="primary" type="submit">Continue with GitHub</button></form><p class="note">No repository permissions are requested. No psychological data is accepted on this page.</p></section></main></body></html>`;
 
+export const LOGIN_FAILED = LOGIN.replace("<form action=", '<p role="alert" class="note">Sign-in did not complete. Use the authorized GitHub account and try again.</p><form action=');
+
 export const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Psyche · private workspace</title><link rel="stylesheet" href="/styles.css"><script defer src="/app.js"></script></head>

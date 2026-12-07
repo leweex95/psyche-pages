@@ -5,8 +5,8 @@ import {Miniflare} from "miniflare";
 import {fixtureEnv,origin} from "./fixture.mjs";
 
 test("real Worker runtime and SQLite binding: fail closed, login state, bridge polling",async()=>{
- const mf=new Miniflare({modules:true,scriptPath:"worker.mjs",compatibilityDate:"2026-12-01",
-  bindings:fixtureEnv,durableObjects:{CONTROL:{className:"Control",useSQLite:true}}});
+ const mf=new Miniflare({workers:[{name:"psyche-private",modules:true,scriptPath:"worker.mjs",compatibilityDate:"2026-12-01",
+  bindings:fixtureEnv,durableObjects:{CONTROL:{className:"Control",useSQLite:true}}}]});
  try{
   const request=(path,options={})=>mf.dispatchFetch(origin+path,options);
   const response=await request("/");

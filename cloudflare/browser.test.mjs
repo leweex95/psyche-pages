@@ -17,7 +17,8 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
    if(headers.has("Origin"))headers.set("Origin",origin);
    const method=req.method;
    const result=await f.request(url.pathname+url.search,{method,headers,body:["GET","HEAD"].includes(method)?undefined:Buffer.concat(chunks)});
-   res.writeHead(result.status,Object.fromEntries(result.headers));res.end(Buffer.from(await result.arrayBuffer()));
+   const out=Object.fromEntries(result.headers);if(result.headers.getSetCookie().length)out["set-cookie"]=result.headers.getSetCookie();
+   res.writeHead(result.status,out);res.end(Buffer.from(await result.arrayBuffer()));
   }catch{res.writeHead(500);res.end();}
  });
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));

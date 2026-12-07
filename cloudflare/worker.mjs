@@ -1,4 +1,4 @@
-import { HTML, CSS, LOGIN, JS } from "./shell.mjs";
+import { HTML, CSS, LOGIN, LOGIN_FAILED, JS } from "./shell.mjs";
 
 const SESSION_SECONDS = 3600;
 const OAUTH_SECONDS = 300;
@@ -227,7 +227,7 @@ export class Control {
     }
     // Login and a content-free stylesheet are the only public UI routes.
     if(path==="/styles.css" && ["GET","HEAD"].includes(request.method)) return respond(request,200,CSS,"text/css; charset=utf-8");
-    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML:LOGIN);
+    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML:url.searchParams.get("login")==="failed"?LOGIN_FAILED:LOGIN);
     if(!session) return deny(request);
     if(path==="/app.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,JS,"text/javascript; charset=utf-8");
     if(path==="/api/status" && ["GET","HEAD"].includes(request.method)) return json(request,200,{
@@ -239,7 +239,8 @@ export class Control {
       let body;
       try{body=await smallJSON(request);}catch{return json(request,400,{error:"Invalid request."});}
       if(!keys(body,[])) return json(request,400,{error:"Only an empty synthetic ping is permitted."});
-      const current=this.bridgeStatus(now);
+      if(!(await this.session(request,Date.now()))) return deny(request);
+      const current=this.bridgeStatus(Date.now());
       if(!current.online) return json(request,503,{error:"Windows bridge offline."});
       if(current.ping==="pending") return json(request,409,{error:"A ping is already pending."});
       this.sql.exec("UPDATE bridge SET ping=?,expires=?,acknowledged=NULL WHERE singleton=1",randomToken(),now+PING_TTL_MS);
