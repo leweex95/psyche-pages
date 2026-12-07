@@ -85,12 +85,15 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.waitForFunction(()=>document.querySelector("#key-deepseek").placeholder.startsWith("Configured"));
     await page.locator("#probe").click();
     await page.waitForFunction(()=>document.querySelector("#probe-status").textContent.startsWith("Validated"),{},{timeout:20000});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Settings layout overflows viewport");
+    assert.ok(await page.locator("#connection-panel").isHidden());
     await page.screenshot({path:output+"/settings-"+name+".png",fullPage:true});
     await page.locator('[data-work-view="conversation"]').click();
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
     await page.locator("#send").click();
     await page.locator("#conversation-transcript").getByText("Synthetic response.",{exact:true}).waitFor({timeout:30000});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Conversation layout overflows viewport");
     await page.screenshot({path:output+"/conversation-"+name+".png",fullPage:true});
     await page.locator('[data-work-view="essay"]').click();
     await page.locator("#essay-text").fill("Synthetic example: I enjoy drawing pictures after a long day.");

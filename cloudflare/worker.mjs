@@ -274,7 +274,7 @@ export class Control {
     if(path==="/workspace.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,WORKSPACE_JS,"text/javascript; charset=utf-8");
     if(path==="/app.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,JS,"text/javascript; charset=utf-8");
     if(path==="/api/status" && ["GET","HEAD"].includes(request.method)) return json(request,200,{
-      authenticated:true,backend:this.bridgeStatus(now),credentials_enabled:false,conversations_enabled:false,
+      authenticated:true,backend:this.bridgeStatus(now),credentials_enabled:this.relay.online(now),conversations_enabled:this.relay.online(now),
     });
     if(["/api/workspace/submit","/api/workspace/result","/api/workspace/consume"].includes(path)) {
       if(request.method!=="POST")return method(request);
