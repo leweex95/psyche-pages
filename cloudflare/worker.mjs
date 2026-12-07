@@ -1,6 +1,6 @@
 import { HTML, CSS, LOGIN, LOGIN_FAILED, JS } from "./shell.mjs";
 import { RemoteRelay } from "./relay.mjs";
-import { WORKSPACE_JS, WORKSPACE_HTML, WORKSPACE_CSS } from "./workspace.mjs";
+import { WORKSPACE_JS, WORKSPACE_HTML, WORKSPACE_CSS, WORKSPACE_CRYPTO } from "./workspace.mjs";
 
 const SESSION_SECONDS = 3600;
 const OAUTH_SECONDS = 300;
@@ -267,8 +267,9 @@ export class Control {
     }
     // Login and a content-free stylesheet are the only public UI routes.
     if(path==="/styles.css" && ["GET","HEAD"].includes(request.method)) return respond(request,200,CSS+WORKSPACE_CSS,"text/css; charset=utf-8");
-    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML.replace("</main>",WORKSPACE_HTML+"</main>").replace("</head>",'<script defer src="/workspace.js"></script></head>'):url.searchParams.get("login")==="failed"?LOGIN_FAILED(url.searchParams.get("reason")):LOGIN);
+    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML.replace("</main>",WORKSPACE_HTML+"</main>").replace("</head>",'<script type="module" src="/workspace.js"></script></head>'):url.searchParams.get("login")==="failed"?LOGIN_FAILED(url.searchParams.get("reason")):LOGIN);
     if(!session) return deny(request);
+    if(path==="/workspace-crypto.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,WORKSPACE_CRYPTO,"text/javascript; charset=utf-8");
     if(path==="/workspace.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,WORKSPACE_JS,"text/javascript; charset=utf-8");
     if(path==="/app.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,JS,"text/javascript; charset=utf-8");
     if(path==="/api/status" && ["GET","HEAD"].includes(request.method)) return json(request,200,{
