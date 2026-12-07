@@ -2,7 +2,28 @@
 // synthetic connectivity challenge until the later provider and data gates.
 export const LOGIN = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Psyche · private access</title><link rel="stylesheet" href="/styles.css"></head><body class="login"><main class="login-main"><section class="panel login-panel"><div class="brand">Psyche<span>.</span></div><p class="eyebrow">PRIVATE WORKSPACE</p><h1>Sign in to Psyche</h1><p>Access is restricted to the configured owner of this workspace. GitHub is used only to verify your account identity.</p><form action="/auth/login" method="post"><button class="primary" type="submit">Continue with GitHub</button></form><p class="note">No repository permissions are requested. No psychological data is accepted on this page.</p></section></main></body></html>`;
 
-export const LOGIN_FAILED = LOGIN.replace("<form action=", '<p role="alert" class="note">Sign-in did not complete. Use the authorized GitHub account and try again.</p><form action=');
+const LOGIN_ERRORS = Object.freeze({
+  "authorization-declined":"GitHub did not authorize this sign-in. Start again and approve the app.",
+  "browser-cookie":"The temporary sign-in cookie was missing. Use one browser tab, allow cookies for this site and retry.",
+  "callback-invalid":"The sign-in response was incomplete. Start a new sign-in.",
+  "state-invalid":"The sign-in attempt expired or was already used. Start again in a single tab.",
+  "client-credentials":"GitHub rejected the OAuth client credentials. Verify the Cloudflare Client ID and Client Secret.",
+  "redirect-uri":"The GitHub callback URL does not match the configured Worker URL.",
+  "verification-code":"GitHub rejected the verification code. Start a fresh sign-in.",
+  "unverified-email":"GitHub requires a verified primary email address.",
+  "token-service":"GitHub token exchange could not be completed. Retry once.",
+  "token-exchange":"GitHub rejected the token exchange.",
+  "token-format":"GitHub returned an unsupported token response.",
+  "unexpected-scope":"GitHub granted unexpected permissions. Do not approve repository access.",
+  "identity-service":"GitHub could not verify the account identity.",
+  "account-mismatch":"The signed-in GitHub account is not authorized for this workspace.",
+});
+export function LOGIN_FAILED(reason) {
+  const known=Object.hasOwn(LOGIN_ERRORS,reason);
+  const text=known?LOGIN_ERRORS[reason]:"Sign-in did not complete. Start a new sign-in.";
+  const code=known?reason:"unknown";
+  return LOGIN.replace("<form action=", '<p role="alert" class="note">'+text+' (Code: '+code+')</p><form action=');
+}
 
 export const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

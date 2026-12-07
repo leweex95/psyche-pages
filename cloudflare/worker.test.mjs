@@ -41,7 +41,7 @@ test("login CSRF, PKCE S256, no repository scope, fixed callback and single-use 
  assert.notEqual(row.state,tx.state);
  assert.equal(await digest(row.verifier),tx.url.searchParams.get("code_challenge"));
  const wrong=await f.finish(tx,{Cookie:oauthCookie+"="+"A".repeat(43)});
- assert.equal(wrong.headers.get("location"),"/?login=failed");assert.equal(f.calls.length,0);
+ assert.equal(wrong.headers.get("location"),"/?login=failed&reason=state-invalid");assert.equal(f.calls.length,0);
  const done=await f.finish(tx);
  assert.equal(done.headers.get("location"),"/");
  assert.equal(done.headers.get("referrer-policy"),"no-referrer");
@@ -53,31 +53,31 @@ test("login CSRF, PKCE S256, no repository scope, fixed callback and single-use 
  assert.equal(f.calls[1].options.headers.Authorization,"Bearer gho_fixtureToken");
  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM oauth").get().n,0);
  assert.notEqual(f.db.prepare("SELECT token FROM sessions").get().token,session.split("=")[1]);
- assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed");
+ assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed&reason=state-invalid");
  assert.equal(f.calls.length,2);
 });
 test("duplicate query, expired state, concurrent replay and wrong owner fail closed",async()=>{
  const f=fixture();
  let tx=await f.begin();
- assert.equal((await f.finish(tx,{},"&state="+tx.state)).headers.get("location"),"/?login=failed");
+ assert.equal((await f.finish(tx,{},"&state="+tx.state)).headers.get("location"),"/?login=failed&reason=callback-invalid");
  assert.equal(f.calls.length,0);
  f.db.prepare("UPDATE oauth SET expires=0").run();
- assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed");
+ assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed&reason=state-invalid");
  assert.equal(f.calls.length,0);
  tx=await f.begin();
  const res=await Promise.all([f.finish(tx),f.finish(tx)]);
  assert.equal(res.filter(r=>r.headers.get("location")==="/").length,1);
  assert.equal(f.calls.length,2);
  tx=await f.begin();f.data.id=999;
- assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed");
+ assert.equal((await f.finish(tx)).headers.get("location"),"/?login=failed&reason=account-mismatch");
  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n,1);
 });
 test("unexpected GitHub scope and upstream failure do not create sessions",async()=>{
  const f=fixture();f.data.scope="repo";
- assert.equal((await f.finish(await f.begin())).headers.get("location"),"/?login=failed");
+ assert.equal((await f.finish(await f.begin())).headers.get("location"),"/?login=failed&reason=unexpected-scope");
  f.data.scope="";f.data.failure="sensitive upstream message";
  const res=await f.finish(await f.begin());
- assert.equal(res.headers.get("location"),"/?login=failed");
+ assert.equal(res.headers.get("location"),"/?login=failed&reason=token-service");
  assert.doesNotMatch(await res.text(),/sensitive/);
  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n,0);
 });
@@ -151,4 +151,31 @@ test("no arbitrary proxy, provider or content routes even after login",async()=>
  const shell=await f.request("/",{headers});
  assert.match(await shell.text(),/Your private workspace/);
  assert.equal((await f.post("/api/bridge/ping",{a:"x".repeat(2048)},headers)).status,400);
+});
+
+test("callback diagnostics are fixed strings, never raw GitHub errors or tokens",async()=>{
+ const f=fixture();
+ for(const [upstream,expected] of [["incorrect_client_credentials","client-credentials"],["redirect_uri_mismatch","redirect-uri"],["bad_verification_code","verification-code"],["unverified_user_email","unverified-email"],["synthetic-private-marker","token-exchange"],["__proto__","token-exchange"]]){
+  f.data.tokenError=upstream;f.data.tokenStatus=400;
+  const res=await f.finish(await f.begin());
+  assert.equal(res.headers.get("location"),"/?login=failed&reason="+expected);
+  const page=await f.request(res.headers.get("location"));
+  assert.match(await page.text(),new RegExp("Code: "+expected));
+  assert.equal(cookieValue(res,authCookie),"");
+ }
+ f.data.tokenError=null;f.data.tokenStatus=200;f.data.id=999;
+ assert.equal((await f.finish(await f.begin())).headers.get("location"),"/?login=failed&reason=account-mismatch");
+ f.data.id=123456;f.data.identityStatus=401;
+ assert.equal((await f.finish(await f.begin())).headers.get("location"),"/?login=failed&reason=identity-service");
+ const tx=await f.begin();
+ assert.equal((await f.finish(tx,{Cookie:""})).headers.get("location"),"/?login=failed&reason=browser-cookie");
+ const unknown=await f.request("/?login=failed&reason=%3Cscript%3Esynthetic-private-marker");
+ assert.doesNotMatch(await unknown.text(),/synthetic-private-marker/);
+});
+test("expiring GitHub tokens are accepted without persisting refresh or access token",async()=>{
+ const f=fixture();f.data.expiring=true;
+ const session=await f.login();assert.ok(session);
+ const rows=f.db.prepare("SELECT * FROM sessions").all();
+ assert.equal(rows.length,1);
+ assert.doesNotMatch(JSON.stringify(rows),/ghr_fixtureNeverStore|gho_fixtureToken/);
 });
