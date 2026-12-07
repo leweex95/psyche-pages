@@ -24,10 +24,12 @@ export function fixture(overrides={}) {
     return {toArray:()=>rows};
   }};
   const calls=[];
-  const data={id:123456,scope:"",failure:null,tokenError:null,tokenStatus:200,identityStatus:200,expiring:false};
+  const data={id:123456,scope:"",failure:null,tokenError:null,tokenStatus:200,identityStatus:200,expiring:false,tokenRaw:null};
   const githubFetch=async(url,options)=>{
     calls.push({url,options});
     if(data.failure)throw Error(data.failure);
+    if(options.redirect!=="manual")throw Error("Unsupported redirect mode");
+    if(url==="https://github.com/login/oauth/access_token" && data.tokenRaw!==null)return new Response(data.tokenRaw,{status:data.tokenStatus});
     if(url==="https://github.com/login/oauth/access_token")return Response.json({
       ...(data.tokenError?{error:data.tokenError,error_description:"synthetic-private-marker"}:{access_token:"gho_fixtureToken",scope:data.scope,token_type:"bearer",...(data.expiring?{expires_in:28800,refresh_token:"ghr_fixtureNeverStore",refresh_token_expires_in:15897600}:{})}),
     },{status:data.tokenStatus});

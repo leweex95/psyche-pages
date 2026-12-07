@@ -13,7 +13,7 @@ import {fixtureEnv,origin} from "./fixture.mjs";
 test("real Worker runtime and SQLite binding: fail closed, login state, bridge polling",{timeout:90000},async()=>{
  const state=await mkdtemp(join(tmpdir(),"psyche-workerd-"));
  const port=8789;
- const args=["dev","--local","--ip","127.0.0.1","--port",String(port),"--local-protocol","https",
+ const args=["dev","runtime-fixture.mjs","--local","--ip","127.0.0.1","--port",String(port),"--local-protocol","https",
   "--local-upstream",new URL(origin).hostname,"--persist-to",state];
  for(const [key,value] of Object.entries(fixtureEnv))args.push("--var",key+":"+value);
  const proc=spawn("./node_modules/.bin/wrangler",args,{env:{...process.env,WRANGLER_SEND_METRICS:"false"},stdio:["ignore","pipe","pipe"]});
@@ -44,6 +44,15 @@ test("real Worker runtime and SQLite binding: fail closed, login state, bridge p
   assert.match(login.headers["set-cookie"][0],/HttpOnly/);
   const failed=await request("/auth/callback?code=fixture&state="+"A".repeat(43),{headers:{Cookie:"__Host-psyche_oauth="+"B".repeat(43)}});
   assert.equal(failed.headers.location,"/?login=failed&reason=state-invalid");
+  const stateParam=new URL(login.headers.location).searchParams.get("state");
+  const binding=login.headers["set-cookie"][0].split(";")[0];
+  const callback=await request("/auth/callback?code=synthetic_code&state="+stateParam,{headers:{Cookie:binding}});
+  assert.equal(callback.status,303);
+  assert.equal(callback.headers.location,"/","Native workerd OAuth callback failed: "+callback.headers.location);
+  const session=callback.headers["set-cookie"].find(x=>x.startsWith("__Host-psyche_session=")).split(";")[0];
+  const privateStatus=await request("/api/status",{headers:{Cookie:session}});
+  assert.equal(privateStatus.status,200);
+  assert.equal(JSON.parse(privateStatus.text).authenticated,true);
   const poll=await request("/bridge/poll",{method:"POST",headers:{Authorization:"Bearer "+fixtureEnv.PSYCHE_BRIDGE_TOKEN,"Content-Type":"application/json"},body:'{"protocol":1}'});
   assert.equal(poll.status,200);
   assert.deepEqual(JSON.parse(poll.text),{protocol:1,command:null});
