@@ -50,6 +50,8 @@ test("login CSRF, PKCE S256, no repository scope, fixed callback and single-use 
  assert.match(done.headers.getSetCookie().find(x=>x.startsWith(authCookie)),/Max-Age=3600; Secure; HttpOnly; SameSite=Lax/);
  assert.equal(f.calls.length,2);
  assert.equal(f.calls[0].options.body.get("code_verifier"),row.verifier);
+ assert.equal(f.calls[0].options.redirect,"manual");
+ assert.equal(f.calls[1].options.redirect,"manual");
  assert.equal(f.calls[1].options.headers.Authorization,"Bearer gho_fixtureToken");
  assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM oauth").get().n,0);
  assert.notEqual(f.db.prepare("SELECT token FROM sessions").get().token,session.split("=")[1]);
@@ -178,4 +180,21 @@ test("expiring GitHub tokens are accepted without persisting refresh or access t
  const rows=f.db.prepare("SELECT * FROM sessions").all();
  assert.equal(rows.length,1);
  assert.doesNotMatch(JSON.stringify(rows),/ghr_fixtureNeverStore|gho_fixtureToken/);
+});
+
+test("redirects are blocked on both GitHub endpoints without following or creating a session",async()=>{
+ const f=fixture();
+ for(const status of [301,302,303,307,308]){
+  f.data.tokenStatus=status;f.data.tokenRaw="redirect";
+  const before=f.calls.length;
+  assert.equal((await f.finish(await f.begin())).headers.get("location"),"/?login=failed&reason=token-redirect");
+  assert.equal(f.calls.length,before+1);
+ }
+ f.data.tokenStatus=200;f.data.tokenRaw="<html>synthetic</html>";
+ assert.equal((await f.finish(await f.begin())).headers.get("location"),"/?login=failed&reason=token-response");
+ f.data.tokenRaw=null;f.data.identityStatus=302;
+ const before=f.calls.length;
+ assert.equal((await f.finish(await f.begin())).headers.get("location"),"/?login=failed&reason=identity-redirect");
+ assert.equal(f.calls.length,before+2);
+ assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n,0);
 });

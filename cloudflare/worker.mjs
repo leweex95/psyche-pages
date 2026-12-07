@@ -113,17 +113,22 @@ const TOKEN_ERRORS = Object.freeze({
 function tokenError(value) {
   return typeof value==="string" && Object.hasOwn(TOKEN_ERRORS,value) ? TOKEN_ERRORS[value] : "token-exchange";
 }
-async function githubIdentity(env, code, verifier, githubFetch = fetch) {
+// Workers with compatibility dates before 2026-12-22 reject redirect:"error".
+// Manual mode is supported; explicitly reject every redirect without forwarding
+// the OAuth client secret, authorization code or access token to another URL.
+const isRedirect = response => response.status >= 300 && response.status < 400;
+async function githubIdentity(env, code, verifier, githubFetch = (url,options)=>fetch(url,options)) {
   let tokenRes,token;
   try {
     tokenRes=await githubFetch("https://github.com/login/oauth/access_token", {
-      method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+      method:"POST",redirect:"manual",signal:AbortSignal.timeout(10000),
       headers:{Accept:"application/json","Content-Type":"application/x-www-form-urlencoded","User-Agent":"Psyche-Private-Workspace"},
       body:new URLSearchParams({client_id:env.GITHUB_CLIENT_ID,client_secret:env.GITHUB_CLIENT_SECRET,
         code,code_verifier:verifier,redirect_uri:validOrigin(env)+"/auth/callback"}),
     });
-    token=await tokenRes.json();
   } catch {return {failure:"token-service"};}
+  if(isRedirect(tokenRes)) return {failure:"token-redirect"};
+  try{token=await tokenRes.json();}catch{return {failure:"token-response"};}
   if(token?.error) return {failure:tokenError(token.error)};
   if(!tokenRes.ok) return {failure:"token-exchange"};
   if(!token || typeof token.access_token!=="string" || token.access_token.length>512 ||
@@ -134,10 +139,11 @@ async function githubIdentity(env, code, verifier, githubFetch = fetch) {
   let user;
   try {
     const userRes=await githubFetch("https://api.github.com/user",{
-      redirect:"error",signal:AbortSignal.timeout(10000),
+      redirect:"manual",signal:AbortSignal.timeout(10000),
       headers:{Accept:"application/vnd.github+json","Authorization":"Bearer "+token.access_token,
         "User-Agent":"Psyche-Private-Workspace","X-GitHub-Api-Version":"2022-11-28"},
     });
+    if(isRedirect(userRes)) return {failure:"identity-redirect"};
     if(!userRes.ok) return {failure:"identity-service"};
     user=await userRes.json();
   } catch {return {failure:"identity-service"};}
