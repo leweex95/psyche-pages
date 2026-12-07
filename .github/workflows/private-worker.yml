@@ -1,0 +1,53 @@
+name: Private Worker checks
+on:
+  pull_request:
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/private-worker.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/private-worker.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: node --version && node --test worker.test.mjs
+      - name: Validate Wrangler deployment bundle (no upload)
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: npx --yes wrangler@4.171.0 deploy --dry-run --outdir /tmp/psyche-worker
+      - name: Synthetic authenticated desktop and mobile captures
+        shell: bash
+        run: |
+          set -euo pipefail
+          node screenshot-harness.mjs & server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:8789/ -o /tmp/psyche-shell.html && break; sleep 1; done
+          grep -q 'Your private workspace' /tmp/psyche-shell.html
+          mkdir -p /tmp/psyche-screenshots
+          for spec in desktop:1365,900 mobile:390,844; do
+            name="${spec%%:*}"
+            size="${spec#*:}"
+            for attempt in 1 2 3; do
+              profile="$(mktemp -d)"
+              if timeout 45 google-chrome --headless --disable-gpu --no-sandbox --no-first-run --user-data-dir="$profile" --window-size="$size" --screenshot="/tmp/psyche-screenshots/$name.png" http://127.0.0.1:8789/ && test -s "/tmp/psyche-screenshots/$name.png"; then break; fi
+            done
+            test -s "/tmp/psyche-screenshots/$name.png"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-worker-screenshots
+          path: /tmp/psyche-screenshots/
+          retention-days: 7
+          if-no-files-found: error
