@@ -193,6 +193,7 @@ export class Control {
     try{body=await smallJSON(request,remote?960000:1024);}catch{return json(request,400,{error:"Invalid bridge message."});}
     if(remote){const [status,result]=path.endsWith("/poll")?this.relay.poll(body,Date.now()):this.relay.complete(body,Date.now());return json(request,status,result);}
     if(path==="/bridge/poll" && keys(body,["protocol"]) && body.protocol===1) {
+      this.sql.exec("DELETE FROM remote_lease WHERE singleton=1");
       this.sql.exec("INSERT INTO bridge(singleton,seen) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET seen=excluded.seen",now);
       const row=this.row("SELECT ping,expires,acknowledged FROM bridge WHERE singleton=1");
       const command=row?.ping && row.expires>now && !row.acknowledged ? {op:"ping",id:row.ping} : null;

@@ -2,7 +2,7 @@
 
 Two isolated deployment targets:
 - GitHub Pages: index.html, synthetic public demonstration only. The existing workflow publishes only that file.
-- Cloudflare Workers: cloudflare/worker.mjs, owner-only GitHub OAuth sign-in, revocable sessions and synthetic Windows connection test. No personal content, provider credentials or real conversations are accepted yet.
+- Cloudflare Workers: cloudflare/worker.mjs, owner-only GitHub OAuth sign-in, revocable sessions and synthetic Windows connection test. An optional locally paired remote text workspace now relays only short-lived encrypted requests and results. The public Pages demo remains synthetic.
 
 ## One-time deployment (Workers Free, no Zero Trust)
 
@@ -18,9 +18,17 @@ Two isolated deployment targets:
 5. On the Windows checkout of psyche, update the repository and double-click start-private-psyche.cmd (or run start-psyche.cmd --bridge). First run prompts for the production URL and bridge token (hidden input), stores them using Windows DPAPI for your account, and starts the outbound-only bridge. Subsequent runs reuse the encrypted configuration and open the private website after the first successful connection. To rotate credentials run start-psyche.cmd --bridge --configure and update the Worker secret.
 6. In an incognito browser visit the Worker, sign in with GitHub, verify unauthorized accounts cannot see the workspace, then run the synthetic connection test. Stop the bridge and verify it goes offline within the lease; restart and verify reconnect. Check direct /api/status without a session gives 403; try sign-out and sign-out-all. Do not enter real information until later milestones and independent privacy/security acceptance.
 
+## Paired workspace and automatic startup
+
+After synthetic connectivity works, update the Windows psyche checkout, stop the old bridge and run start-private-psyche.cmd --enable-workspace. Confirm the local privacy warning. Copy the separate pairing key displayed locally into the private site's unlock field (not the bridge token). Existing Worker secrets and GitHub OAuth stay unchanged. Remote mode is disabled by default; --disable-workspace disables it, --show-pairing retrieves the key, --enable-workspace rotates it. Pairing key remains in browser memory until lock/reload, and is DPAPI-protected on Windows.
+
+The paired UI offers provider settings (DeepSeek, OpenAI, VIO and experimental TextGenHub), API key overrides stored only in local DPAPI, operation-specific choices, fixed synthetic validation and manual fallback. VIO endpoint/agent must already be configured locally; TextGenHub is synthetic-probe-only. Text conversation, essay import/semantic extraction, reviewable memories, actual graph edges, history and settings reuse the local safety and storage engine. Provider calls require explicit consent; no automatic fallback sends personal text elsewhere. Use synthetic content for acceptance until independent security, provider retention and clinical gates are passed.
+
+Optional enable-private-psyche-autostart.cmd registers a current-user Windows logon task; no need to run the bridge manually every use. PC must remain powered on, connected and signed in.
+
 ## Security and cost boundary
 
-The login page is public, but all private routes require a live opaque session (hashed in SQLite, 1 hour, up to 5 sessions, revocable). OAuth state is cookie-bound, single-use, expires after 5 minutes, and protected by S256 PKCE. GitHub token is used only for the numeric ID lookup, never persisted. The bridge has a separate random bearer credential, accepts only the fixed poll/ack protocol, and has a 35-second liveness lease. Only session metadata, short-lived OAuth transaction data, heartbeat timestamps and synthetic ping state are stored in Cloudflare. No database or application dispatch is exposed. Windows sends short HTTPS requests every 10 seconds when healthy; failures back off. Browser status refreshes every 10 seconds only while visible. One continuously running bridge uses about 8,640 polling requests/day plus occasional acknowledgments, below the current 100,000 Workers Free requests/day (and relevant Durable Objects quotas); actual quotas can change and must be monitored. Free limits may interrupt availability. Never switch to a paid plan automatically. The Windows computer must be running; Cloudflare processes authentication/connection metadata and cannot guarantee zero platform logging.
+The login page is public, but private routes require a live revocable opaque session. The separate 32-byte workspace pairing key is not a Cloudflare secret. AES-GCM encrypts the payload with authenticated direction, request ID and expiry. The relay stores ciphertext only for up to five minutes, claims each job once, and prunes consumed, expired and revoked jobs. Windows persists a local replay claim before execution. Lock/logout cannot undo already accepted local work. No arbitrary file, HTTP or audio routes are exposed. Cloudflare serves the application JavaScript, and platform backups/metadata, compromised deployments, browser extensions, local malware and external model providers remain trust boundaries. No guarantee of absolute privacy. The original synthetic bridge polls every 10 seconds; paired mode polls every three seconds (~28,800 requests/day), plus active browser requests; quotas can change and heavy use may interrupt service. Stay on Workers Free and do not enable paid features automatically.
 
 ## Verification
 

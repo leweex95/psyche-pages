@@ -14,7 +14,7 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: cloudflare
@@ -41,12 +41,24 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: 55639efb0b2415d5d7a9288f6159c869d222f1f7
+          ref: 9f452e4a4997c5fbd96ae1da886e9dc4c0639409
           path: backend-fixture
-          sparse-checkout: src/psyche/cloud_bridge.py
+          sparse-checkout: |
+            src
+            tests/unit/test_web.py
+            pyproject.toml
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install synthetic Python test dependencies
+        run: |
+          python -m venv ../.fixture-venv
+          ../.fixture-venv/bin/python -m pip install -e ../backend-fixture pytest
       - name: Synthetic authenticated desktop and mobile captures with actual Python client
+        env:
+          PSYCHE_FIXTURE_PYTHON: ../.fixture-venv/bin/python
         run: node --test browser.test.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
