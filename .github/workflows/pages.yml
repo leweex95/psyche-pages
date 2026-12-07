@@ -92,6 +92,10 @@ jobs:
           capture mobile 390,844 "$SITE"
           capture text 1365,900 "${SITE}#text"
           capture text-mobile 390,844 "${SITE}#text"
+          capture essay 1365,900 "${SITE}#essay"
+          capture knowledge 1365,900 "${SITE}#knowledge"
+          capture history 1365,900 "${SITE}#history"
+          capture privacy 1365,900 "${SITE}#privacy"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: public-preview-screenshots
