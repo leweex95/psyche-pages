@@ -68,11 +68,22 @@ jobs:
           if-no-files-found: error
 
   real-voice:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: ../.voice-venv/bin/python
+            artifact: real-voice-acceptance
+          - os: windows-latest
+            python: ../.voice-venv/Scripts/python.exe
+            artifact: real-voice-acceptance-windows
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
       run:
         working-directory: cloudflare
+        shell: bash
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -95,17 +106,19 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
         run: |
           npm install --no-save --package-lock=false wrangler@4.171.0 playwright@1.58.2 ws@8.18.3
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq espeak-ng
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq espeak-ng
+          fi
           python -m venv ../.voice-venv
-          ../.voice-venv/bin/python -m pip install -e '../backend-fixture[voice]'
+          '${{ matrix.python }}' -m pip install -e '../backend-fixture[voice]'
       - name: Provision real local Whisper and Piper weights and generated speech
         env:
           HF_HUB_DISABLE_TELEMETRY: '1'
-        run: ../.voice-venv/bin/python voice-e2e-setup.py "$RUNNER_TEMP/psyche-voice-fixture"
+        run: '${{ matrix.python }}' voice-e2e-setup.py "$RUNNER_TEMP/psyche-voice-fixture"
       - name: Real voice end-to-end acceptance without any LLM calls
         env:
-          PSYCHE_FIXTURE_PYTHON: ../.voice-venv/bin/python
+          PSYCHE_FIXTURE_PYTHON: ${{ matrix.python }}
           PSYCHE_VOICE_MODEL_ROOT: ${{ runner.temp }}/psyche-voice-fixture
           PSYCHE_VOICE_ARTIFACTS: ${{ runner.temp }}/psyche-voice-artifacts
           HF_HUB_OFFLINE: '1'
@@ -115,7 +128,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: real-voice-acceptance
+          name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/psyche-voice-artifacts/
           retention-days: 7
           if-no-files-found: ignore
