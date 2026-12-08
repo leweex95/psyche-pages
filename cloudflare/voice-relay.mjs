@@ -24,7 +24,7 @@ export class VoiceRelay {
    if(!owner)return new Response("Voice authorization unavailable",{status:403});
    attached={id,role,session:job.session,expires:Math.min(owner.expires,now+MAX_MS),joinBy:now+45000,lastCheck:now,window:now,count:0,total:0};
   }else{
-   const backend=existing.find(s=>{const a=this.metadata(s);return a?.id===id&&a.role==="backend"&&a.session===session&&a.joinBy>now;});
+   const backend=existing.find(s=>{const a=this.metadata(s);return a?.id===id&&!a.cancelled&&a.role==="backend"&&a.session===session&&a.joinBy>now;});
    if(!backend||existing.length!==1||!this.session(session,now))return new Response("Voice peer unavailable",{status:409});
    const a=this.metadata(backend);
    attached={...a,role:"browser",lastCheck:now,window:now,count:0,total:0};
@@ -38,7 +38,7 @@ export class VoiceRelay {
  }
  message(socket,data){
   const a=this.metadata(socket),now=Date.now();
-  if(!a||a.expires<=now||!(data instanceof ArrayBuffer)||data.byteLength<36||data.byteLength>MAX_PACKET){if(a)this.closePair(a.id,1008);else close(socket,1008);return;}
+  if(!a||a.cancelled||a.expires<=now||!(data instanceof ArrayBuffer)||data.byteLength<36||data.byteLength>MAX_PACKET){if(a)this.closePair(a.id,1008);else close(socket,1008);return;}
   if(now-a.lastCheck>=5000){if(!this.session(a.session,now)){this.closePair(a.id,1008);return;}a.lastCheck=now;}
   if(now-a.window>=1000){a.window=now;a.count=0;}
   a.count++;a.total++;
@@ -55,7 +55,12 @@ export class VoiceRelay {
   this.sql.exec("DELETE FROM remote_jobs WHERE id=? AND session=?",body.id,session);
   for(const s of this.sockets()){
    const a=this.metadata(s);
-   if(a?.id===body.id&&a.session===session)close(s);
+   if(a?.id===body.id&&a.session===session){
+    // Reject rejoin and forwarding immediately, even while the transport
+    // is still finishing its WebSocket close handshake.
+    s.serializeAttachment({...a,cancelled:true});
+    close(s,1008);
+   }
   }
   return [200,{accepted:true}];
  }
