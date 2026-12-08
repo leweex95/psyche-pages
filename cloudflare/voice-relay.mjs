@@ -48,5 +48,16 @@ export class VoiceRelay {
   if(!peer){this.closePair(a.id,1008);return;}
   try{peer.send(data);}catch{this.closePair(a.id,1011);}
  }
+ cancel(session,body,now){
+  if(!body||typeof body!=="object"||Object.keys(body).length!==1||!validId(body.id))return [400,{error:"Invalid voice cancellation."}];
+  if(!this.session(session,now))return [403,{error:"Session expired."}];
+  // Only the owning browser session may abandon its preparation or socket.
+  this.sql.exec("DELETE FROM remote_jobs WHERE id=? AND session=?",body.id,session);
+  for(const s of this.sockets()){
+   const a=this.metadata(s);
+   if(a?.id===body.id&&a.session===session)close(s);
+  }
+  return [200,{accepted:true}];
+ }
  disconnect(socket){const a=this.metadata(socket);if(a)this.closePair(a.id);else close(socket);}
 }
