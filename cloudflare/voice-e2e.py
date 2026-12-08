@@ -1,8 +1,10 @@
-"""Test-only real local speech bridge. No personal data, provider or database."""
+"""Test-only real local speech bridge. Synthetic conversation provider/storage only."""
 import json
 import os
 from pathlib import Path
 import ssl
+import socket
+import sqlite3
 import sys
 import time
 from urllib.parse import urlsplit
@@ -14,6 +16,10 @@ from psyche.remote_bridge import RemoteBridgeClient
 from psyche.remote_crypto import ReplayGuard
 from psyche.remote_voice import RemoteVoice, VoiceCipher, SpeechModelCache, local_components
 from psyche.remote_workspace import RemoteApplication
+from psyche.llm.base import ProviderCapabilities
+from psyche.safety import SafetyAssessment
+from psyche.llm import cloud
+from psyche.storage import database as storage
 from websockets.asyncio.client import connect
 
 ORIGIN = "https://psyche-private.fixture.workers.dev"
@@ -27,6 +33,25 @@ dotenv.load_dotenv = lambda *a, **k: None
 for name in tuple(os.environ):
     if name.endswith("_API_KEY") or name.startswith(("VIO_", "OPENAI_BASE_URL")):
         os.environ.pop(name, None)
+# No live provider traffic is permitted even if a fixture accidentally constructs one.
+_original_connect = socket.socket.connect
+_original_connect_ex = socket.socket.connect_ex
+
+def _loopback_address(address):
+    if isinstance(address, tuple):
+        assert address[0] in {"127.0.0.1", "::1"}, "External network forbidden"
+
+def loopback_connect(sock, address):
+    _loopback_address(address)
+    return _original_connect(sock, address)
+
+def loopback_connect_ex(sock, address):
+    _loopback_address(address)
+    return _original_connect_ex(sock, address)
+
+socket.socket.connect = loopback_connect
+socket.socket.connect_ex = loopback_connect_ex
+os.environ["DEEPSEEK_API_KEY"] = "synthetic-ci-only-key"
 
 
 def emit(event, **metrics):
@@ -58,9 +83,9 @@ class ObservedSocket:
         value = self.reader.open(packet)
         await self.socket.send(packet)
         if value.get("kind") == "event" and value.get("event") in {
-            "turn_completed", "playback_interrupted", "speech_started"
+            "turn_completed", "playback_interrupted", "speech_started", "playback_started"
         }:
-            emit(value["event"])
+            emit(value["event"], turn=value.get("turn"))
         elif value.get("kind") == "state" and value.get("state") == "error":
             emit("voice_failure", code=value.get("code", "unknown"))
 
@@ -80,12 +105,52 @@ class LoopbackSocket:
         return await self.context.__aexit__(*args)
 
 
-def forbidden(*args, **kwargs):
-    raise AssertionError("Voice diagnostic attempted database or provider access")
+class SyntheticConversationProvider:
+    # Production orchestrator, safety routing and turn lifecycle still run.
+    # This provider is deliberately offline and must never be used in production.
+    capabilities = ProviderCapabilities("incremental", "native_json", 128000, 4096)
+
+    async def generate(self, messages, temperature, max_output_tokens):
+        assert messages[0].role == "system"
+        emit("fixture_generation")
+        return "The red kite is a useful test detail. Let us continue the fictional conversation."
+
+    async def stream(self, messages, temperature, max_output_tokens):
+        yield await self.generate(messages, temperature, max_output_tokens)
+
+    async def generate_structured(self, messages, response_model):
+        assert response_model is SafetyAssessment, "Unexpected structured fixture request"
+        emit("fixture_safety")
+        return SafetyAssessment(classification="ordinary_distress", evidence=[], uncertainty=0.1)
+
+    async def aclose(self):
+        pass
 
 
-async def forbidden_probe(*args):
-    forbidden()
+def synthetic_provider(_config):
+    assert app.is_validated(), "Diagnostic attempted provider access"
+    return SyntheticConversationProvider()
+
+
+cloud.providers_for = synthetic_provider
+
+
+async def synthetic_probe(_config):
+    # Capability admission is deterministic here; provider availability is not certified.
+    return {"generation": True, "streaming": True, "structured": True,
+            "safety": True, "model_match": True, "extraction": True,
+            "verification": True, "consolidation": True, "ready": True}
+
+
+def synthetic_database(path):
+    assert app.is_validated() and Path(path).resolve() == ROOT, "Diagnostic or unexpected database access"
+    # Windows tests actual DPAPI/SQLCipher. Linux uses a fresh synthetic SQLite
+    # database with production schema; no claim of encrypted Linux storage.
+    if sys.platform != "win32":
+        storage.sqlcipher_module = lambda: sqlite3
+        storage.load_or_create_key = lambda _path: bytes(32)
+    return storage.Database(ROOT / "isolated-conversation")
+
 
 
 config = Config(data_dir=ROOT)
@@ -127,7 +192,7 @@ def write(path, value):
 
 app = RemoteApplication(path=ROOT / "fixture-settings", read=read, write=write,
                         base_config=lambda: config.model_copy(deep=True),
-                        database=forbidden, probe=forbidden_probe)
+                        database=synthetic_database, probe=synthetic_probe)
 client = RemoteBridgeClient(ORIGIN, "B" * 43, KEY, app=app,
                             guard=ReplayGuard(ROOT / "fixture-replay", read, write),
                             opener=LoopbackOpener())
@@ -136,7 +201,7 @@ client.voice.warm()
 try:
     while True:
         client.step()
-        time.sleep(client.poll_seconds)
+        client._wait_next_poll(time.sleep)
 finally:
     client.executor.shutdown(wait=True)
     client.voice.stop()
