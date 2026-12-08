@@ -23,7 +23,7 @@ async function terminate(proc){
  await Promise.race([new Promise(r=>proc.once("exit",r)),pause(3000)]);
  if(proc.exitCode===null)proc.kill("SIGKILL");
 }
-test("real speech through browser, Worker and backend: multiple turns and restart",{timeout:420000},async()=>{
+test("real speech through browser, Worker and backend: multiple turns and restart",{timeout:540000},async()=>{
  const state=await mkdtemp(join(tmpdir(),"psyche-real-voice-"));
  const output=resolve(process.env.PSYCHE_VOICE_ARTIFACTS||join(state,"artifacts"));
  const modelRoot=resolve(process.env.PSYCHE_VOICE_MODEL_ROOT);
@@ -83,7 +83,8 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#pair-key").fill(Buffer.from(Array.from({length:32},(_,i)=>i)).toString("base64url"));
   await page.locator("#pair-open").click();
   await page.locator("#remote-workspace").waitFor({state:"visible",timeout:30000});
-  await page.locator('[data-work-view="voice"]').click();
+  assert.ok(await page.locator("#view-voice").isVisible(),"Workspace should open directly in voice");
+  assert.equal(await page.locator("#voice-mode").inputValue(),"test");
   await page.locator("#voice-consent").check();
   for(const [name,target] of [["desktop",3],["mobile-width-restart",2]]){
    if(name!=="desktop")await page.setViewportSize({width:390,height:844});
@@ -228,6 +229,41 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   }finally{
    await page.evaluate(()=>window.__voiceTestInput.dispose()).catch(()=>{});
   }
+  assert.equal(count("fixture_generation"),0,"Diagnostic invoked conversation provider");
+  assert.equal(count("fixture_persistence"),0,"Diagnostic accessed conversation storage");
+  await pause(2500);
+  // From the actual voice-first UI, validate the fixture provider, select
+  // conversation and run real speech through the production orchestrator.
+  await page.locator("#voice-setup").click();
+  assert.ok(await page.locator("#view-settings").isVisible());
+  page.once("dialog",dialog=>dialog.accept());
+  await page.locator("#probe").click();
+  await page.waitForFunction(()=>document.querySelector("#probe-status").textContent.startsWith("Validated"),{},{timeout:20000});
+  await page.locator('[data-work-view="voice"]').click();
+  await page.locator("#voice-mode").selectOption("conversation");
+  await page.locator("#voice-method").selectOption("supportive");
+  assert.ok(await page.locator("#voice-start").isDisabled());
+  await page.locator("#voice-consent").check();
+  assert.ok(await page.locator("#voice-start").isEnabled());
+  const conversationStart=events.length,conversationTurns=count("turn_completed"),conversationFailures=count("voice_failure");
+  routed=null;
+  const conversationReady=await startListening();
+  await until(async()=>{
+   assert.equal(count("voice_failure"),conversationFailures,"Conversation failed");
+   assert.notEqual(await page.locator("#voice-orb").getAttribute("data-state"),"error");
+   return count("turn_completed")>=conversationTurns+3;
+  },100000,"Three full chatbot turns did not complete");
+  const conversationEvents=events.slice(conversationStart);
+  assert.ok(conversationEvents.filter(e=>e.event==="fixture_generation").length>=3,"Conversation did not invoke the configured fixture provider");
+  assert.ok(conversationEvents.filter(e=>e.event==="fixture_safety").length>=3,"Conversation did not invoke safety assessment");
+  assert.ok(conversationEvents.filter(e=>e.event==="recognition"&&e.matched===true).length>=3,"Conversation did not recognize three utterances");
+  assert.ok(await page.locator("#voice-transcript").getByText(/red kite/i).count()>=3,"Real transcript/response not rendered");
+  await page.screenshot({path:join(output,"real-voice-conversation.png"),fullPage:true});
+  await page.locator("#voice-stop").click();
+  await until(()=>count("fixture_persistence")>=1,15000,"Conversation did not close its persistent session");
+  const persistence=events.filter(e=>e.event==="fixture_persistence").at(-1);
+  assert.ok(persistence.delivered_users>=3&&persistence.delivered_assistants>=3,"Delivered conversation not persisted");
+  runs.push({name:"full-conversation-offline-provider",ready_ms:conversationReady,completed_turns:count("turn_completed")-conversationTurns,persistence});
   assert.deepEqual(errors,[]);
   console.log("Voice timing metrics:",JSON.stringify({platform:process.platform,preload_ms:preloadMs,runs}));
   await context.close();
