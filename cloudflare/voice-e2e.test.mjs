@@ -1,10 +1,11 @@
 // Real browser + actual workerd/SQLite relay + actual companion speech models.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
+import {spawn,spawnSync} from "node:child_process";
 import https from "node:https";
 import {mkdtemp,mkdir,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
+import {performance} from "node:perf_hooks";
 import {join,resolve} from "node:path";
 import {chromium} from "playwright";
 import {fixtureEnv,origin,authCookie} from "./fixture.mjs";
@@ -16,7 +17,9 @@ async function until(fn,ms,label){
 }
 async function terminate(proc){
  if(!proc||proc.exitCode!==null)return;
- proc.kill("SIGTERM");
+ if(process.platform==="win32"){
+  if(proc.pid)spawnSync("taskkill.exe",["/PID",String(proc.pid),"/T","/F"],{stdio:"ignore",timeout:10000});
+ }else proc.kill("SIGTERM");
  await Promise.race([new Promise(r=>proc.once("exit",r)),pause(3000)]);
  if(proc.exitCode===null)proc.kill("SIGKILL");
 }
@@ -27,6 +30,10 @@ test("real speech through browser, Worker and backend: multiple turns and restar
  const port=8791,host=new URL(origin).hostname;
  await mkdir(output,{recursive:true});
  const events=[],runs=[],errors=[];
+ const clock=performance.now();
+ const now=()=>Math.round(performance.now()-clock);
+ const limits={preload_ms:120000,warm_ready_ms:20000,recognition_to_completion_ms:30000};
+ let preloadMs=null;
  let agent,worker,browser,page,workerLog="",agentLog="",tail="";
  const request=(path,{method="GET",headers={}}={})=>new Promise((resolve,reject)=>{
   const req=https.request({hostname:"127.0.0.1",port,path,method,headers:{Host:host,...headers},
@@ -39,7 +46,8 @@ test("real speech through browser, Worker and backend: multiple turns and restar
  try{
   const args=["dev","runtime-fixture.mjs","--local","--ip","127.0.0.1","--port",String(port),"--local-protocol","https","--local-upstream",host,"--persist-to",state];
   for(const [key,value] of Object.entries(fixtureEnv))args.push("--var",key+":"+value);
-  worker=spawn("./node_modules/.bin/wrangler",args,{env:{...process.env,WRANGLER_SEND_METRICS:"false"},stdio:["ignore","pipe","pipe"]});
+  worker=spawn(process.execPath,[resolve("node_modules/wrangler/bin/wrangler.js"),...args],{env:{...process.env,WRANGLER_SEND_METRICS:"false"},stdio:["ignore","pipe","pipe"]});
+  worker.on("error",e=>{workerLog+=String(e)});
   for(const stream of [worker.stdout,worker.stderr])stream.on("data",b=>{workerLog=(workerLog+b).slice(-6000)});
   await until(async()=>{try{return (await request("/")).status===200}catch{return false}},45000,"Local Worker failed to start");
   const login=await request("/auth/login",{method:"POST",headers:{Origin:origin}});
@@ -49,11 +57,16 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   assert.equal(callback.status,303);
   assert.equal(callback.headers.location,"/");
   const cookie=callback.headers["set-cookie"].find(x=>x.startsWith(authCookie+"=")).split(";")[0].split("=")[1];
+  const preloadStarted=now();
   agent=spawn(process.env.PSYCHE_FIXTURE_PYTHON,["voice-e2e.py",String(port),modelRoot],{env:{...process.env,HF_HUB_OFFLINE:"1",TRANSFORMERS_OFFLINE:"1",HF_HUB_DISABLE_TELEMETRY:"1"},stdio:["ignore","pipe","pipe"]});
-  agent.stdout.on("data",chunk=>{tail+=chunk.toString();let i;while((i=tail.indexOf("\n"))>=0){const line=tail.slice(0,i);tail=tail.slice(i+1);try{const e=JSON.parse(line);events.push(e)}catch{}}});
+  agent.stdout.on("data",chunk=>{tail+=chunk.toString();let i;while((i=tail.indexOf("\n"))>=0){const line=tail.slice(0,i);tail=tail.slice(i+1);try{const e=JSON.parse(line);events.push({...e,at_ms:now()})}catch{}}});
+  agent.on("error",e=>{agentLog+=String(e)});
   agent.stderr.on("data",b=>{agentLog=(agentLog+b).slice(-4000)});
   await until(()=>{check();return count("models_ready")>=1},120000,"Local model preload timed out");
-  browser=await chromium.launch({executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:[
+  preloadMs=now()-preloadStarted;
+  assert.ok(preloadMs<=limits.preload_ms,"Model preload exceeded limit");
+  const chrome=process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:process.platform==="win32"?{channel:"chrome"}:{executablePath:"/usr/bin/google-chrome"};
+  browser=await chromium.launch({...chrome,args:[
    "--no-sandbox","--no-proxy-server","--host-resolver-rules=MAP "+host+" 127.0.0.1:"+port,
    "--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream",
    "--use-file-for-fake-audio-capture="+join(modelRoot,"microphone.wav"),
@@ -74,16 +87,30 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#voice-consent").check();
   for(const [name,target] of [["desktop",3],["mobile-width-restart",2]]){
    if(name!=="desktop")await page.setViewportSize({width:390,height:844});
-   const before=count("turn_completed"),recognitions=count("recognition"),started=Date.now();
+   const before=count("turn_completed"),eventStart=events.length,started=now();
    await page.locator("#voice-start").click();
    await until(async()=>{check();const s=await page.locator("#voice-orb").getAttribute("data-state");assert.notEqual(s,"error",await page.locator("#voice-state").textContent());return s==="listening"||s==="capturing"},45000,"Voice failed to reach listening");
-   const readyMs=Date.now()-started;
+   const readyMs=now()-started;
+   assert.ok(readyMs<=limits.warm_ready_ms,`Warm voice start took ${readyMs} ms`);
    await until(async()=>{check();assert.notEqual(await page.locator("#voice-orb").getAttribute("data-state"),"error",await page.locator("#voice-state").textContent());return count("turn_completed")>=before+target},110000,"Consecutive real voice turns did not complete");
-   const observed=events.filter(e=>e.event==="recognition").slice(recognitions);
-   assert.ok(observed.filter(e=>e.matched===true).length>=target,"Generated speech recognition did not match target words");
-   assert.ok(events.some(e=>e.event==="synthesis"&&e.samples>24000),"No actual synthesized audio");
+   const observed=events.slice(eventStart);
+   const turns=[];
+   let recognition=null,synthesis=null;
+   for(const e of observed){
+    if(e.event==="recognition")recognition=e;
+    if(e.event==="synthesis")synthesis=e;
+    if(e.event==="turn_completed"){
+     assert.ok(recognition?.matched,"Completed turn has no matching recognition");
+     assert.ok(synthesis?.samples>24000,"Completed turn has no substantial synthesized audio");
+     const responseMs=e.at_ms-recognition.at_ms;
+     assert.ok(responseMs>=0&&responseMs<=limits.recognition_to_completion_ms,`Recognition to completion took ${responseMs} ms`);
+     turns.push({recognition_ms:recognition.elapsed_ms,recognition_to_completion_ms:responseMs,synthesis_samples:synthesis.samples});
+     recognition=null;synthesis=null;
+    }
+   }
+   assert.ok(turns.length>=target,"Insufficient independently verified turns");
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Voice layout overflow");
-   runs.push({name,ready_ms:readyMs,completed_turns:count("turn_completed")-before,matched_recognitions:observed.filter(e=>e.matched).length});
+   runs.push({name,ready_ms:readyMs,completed_turns:count("turn_completed")-before,matched_recognitions:observed.filter(e=>e.event==="recognition"&&e.matched).length,turns});
    await page.screenshot({path:join(output,"real-voice-"+name+".png"),fullPage:true});
    await page.locator("#voice-stop").click();
    await until(()=>page.locator("#voice-start").isEnabled(),10000,"Voice did not stop");
@@ -91,13 +118,14 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   }
   assert.deepEqual(errors,[]);
   assert.equal(count("voice_failure"),0);
+  console.log("Voice timing metrics:",JSON.stringify({platform:process.platform,preload_ms:preloadMs,runs}));
   await context.close();
  }catch(e){
   if(page)await page.screenshot({path:join(output,"real-voice-failure.png"),fullPage:true}).catch(()=>{});
   console.error("Fixture failure:",e.message,"Worker:",workerLog,"Agent:",agentLog);
   throw e;
  }finally{
-  await writeFile(join(output,"real-voice-results.json"),JSON.stringify({runs,events,page_errors:errors},null,2));
+  await writeFile(join(output,"real-voice-results.json"),JSON.stringify({platform:process.platform,limits,preload_ms:preloadMs,runs,events,page_errors:errors},null,2));
   await browser?.close();
   await terminate(agent);await terminate(worker);
   await rm(state,{recursive:true,force:true});
