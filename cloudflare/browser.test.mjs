@@ -91,6 +91,10 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#pair-key").fill(Buffer.from(Array.from({length:32},(_,i)=>i)).toString("base64url"));
     await page.locator("#pair-open").click();
     await page.locator("#remote-workspace").waitFor({state:"visible",timeout:20000});
+    assert.ok(await page.locator("#view-voice").isVisible(),"Unlock should land directly in Voice");
+    assert.ok(await page.locator("#voice-start").isDisabled(),"No microphone consent yet");
+    await page.locator("#voice-setup").click();
+    assert.ok(await page.locator("#view-settings").isVisible());
     await page.locator("#key-deepseek").fill("synthetic-api-key-marker");
     await page.locator("#fallback-provider").selectOption("openai");
     await page.locator("#fallback-model").fill("synthetic-fallback-model");
@@ -109,6 +113,31 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     assert.ok(await page.locator("#voice-start").isEnabled());
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Voice layout overflows viewport");
     await page.screenshot({path:output+"/voice-"+name+".png",fullPage:true});
+
+    // Permission denial and a stopped permission prompt must release controls.
+    await page.evaluate(()=>{
+     const m=navigator.mediaDevices;window.__fixtureOriginalMic=m.getUserMedia.bind(m);
+     m.getUserMedia=()=>Promise.reject(new DOMException("Fixture denial","NotAllowedError"));
+    });
+    await page.locator("#voice-start").click();
+    await page.waitForFunction(()=>document.querySelector("#voice-state").textContent.includes("[microphone_denied]"));
+    assert.ok(await page.locator("#voice-start").isEnabled());
+    await page.evaluate(()=>{
+     navigator.mediaDevices.getUserMedia=()=>new Promise(resolve=>{window.__fixtureResolveMic=resolve;});
+    });
+    await page.locator("#voice-start").click();
+    await page.waitForFunction(()=>typeof window.__fixtureResolveMic==="function");
+    await page.locator("#voice-stop").click();
+    assert.ok(await page.locator("#voice-start").isEnabled());
+    await page.evaluate(async()=>{
+     const stream=await window.__fixtureOriginalMic({audio:true});
+     window.__fixtureTracks=stream.getTracks();
+     window.__fixtureResolveMic(stream);
+     navigator.mediaDevices.getUserMedia=window.__fixtureOriginalMic;
+    });
+    await page.waitForFunction(()=>window.__fixtureTracks.every(track=>track.readyState==="ended"));
+    assert.equal(await page.locator("#voice-state").textContent(),"Voice ended");
+
     // Browser adapter verification with generated microphone input and
     // a synthetic encrypted WS peer. The real relay is tested in workerd,
     // the real Python pipeline separately; no actual microphone or LLM.
@@ -148,7 +177,39 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.waitForFunction(()=>document.querySelector("#voice-state").textContent.includes("[speech_synthesis_failed]"),{},{timeout:20000});
     assert.ok(await page.locator("#voice-start").isEnabled());voicePeer=null;
 
-    await page.locator('[data-work-view="conversation"]').click();
+    // Real UI conversation selection, consent, encrypted transcript and audio
+    // events. The peer is deterministic; no live provider call in this test.
+    await page.locator("#voice-mode").selectOption("conversation");
+    assert.ok(await page.locator("#voice-start").isDisabled(),"Mode change must clear consent");
+    await page.locator("#voice-consent").check();
+    if(await page.locator("#voice-start").isDisabled())await page.locator("#voice-extract").check();
+    assert.ok(await page.locator("#voice-start").isEnabled());
+    let conversationAcks=0;
+    voicePeer=(ws,id)=>{
+     const key=Buffer.from(Array.from({length:32},(_,i)=>i));
+     let down=0,turn=0;
+     const aad=(dir,seq)=>Buffer.from("psyche-voice-v1|"+id+"|"+dir+"|"+seq);
+     const send=value=>{const seq=down++,header=Buffer.alloc(8);header.writeBigUInt64BE(BigInt(seq));const nonce=randomBytes(12),c=createCipheriv("aes-256-gcm",key,nonce);c.setAAD(aad("down",seq));const data=Buffer.concat([header,nonce,c.update(JSON.stringify(value)),c.final(),c.getAuthTag()]);ws.send(data);};
+     const respond=()=>{turn++;const id="synthetic-"+turn;send({kind:"event",event:"transcript_final",turn:id,text:"Synthetic voice question "+turn});send({kind:"event",event:"generation_started",turn:id});send({kind:"event",event:"response_text_delta",turn:id,text:"Synthetic voice reply "+turn});send({kind:"audio",id:turn,pcm:Buffer.alloc(4096).toString("base64")});};
+     ws.on("message",data=>{
+      try{
+       const seq=Number(data.readBigUInt64BE());const d=createDecipheriv("aes-256-gcm",key,data.subarray(8,20));d.setAAD(aad("up",seq));d.setAuthTag(data.subarray(-16));
+       const value=JSON.parse(Buffer.concat([d.update(data.subarray(20,-16)),d.final()]).toString());
+       if(value.kind==="hello"){send({kind:"state",state:"listening"});}
+       else if(value.kind==="mic"&&turn===0)respond();
+       else if(value.kind==="ack"){conversationAcks++;send({kind:"event",event:"turn_completed",turn:"synthetic-"+turn});if(turn<3)respond();}
+      }catch(e){voiceFailure=String(e);ws.close();}
+     });
+     ws.send("ready");
+    };
+    await page.locator("#voice-start").click();
+    await page.locator("#voice-transcript").getByText("Synthetic voice reply 3",{exact:true}).waitFor({timeout:30000});
+    await page.waitForFunction(()=>document.querySelector("#voice-orb").dataset.state==="listening",{},{timeout:10000});
+    assert.equal(conversationAcks,3);assert.equal(voiceFailure,null);
+    await page.screenshot({path:output+"/voice-conversation-"+name+".png",fullPage:true});
+    await page.locator("#voice-text").click();
+    assert.ok(await page.locator("#view-conversation").isVisible());
+    voicePeer=null;
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
     await page.locator("#send").click();
