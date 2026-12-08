@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {spawn,spawnSync} from "node:child_process";
 import https from "node:https";
-import {mkdtemp,mkdir,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,mkdir,rm,writeFile,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {performance} from "node:perf_hooks";
 import {join,resolve} from "node:path";
@@ -163,6 +163,71 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.screenshot({path:join(output,"real-voice-recovered.png"),fullPage:true});
   await page.locator("#voice-stop").click();
   await until(()=>page.locator("#voice-start").isEnabled(),10000,"Recovered voice did not stop");
+  await pause(2500);
+  // Controlled MediaStream for the interruption scenario only. Keep the
+  // production worklet, encrypted transport, native VAD/STT/TTS and player.
+  // Trigger speech while the actual reply is playing, not on a fixed timer.
+  const phrase=(await readFile(join(modelRoot,"phrase.wav"))).toString("base64");
+  await page.evaluate(encoded=>{
+   const media=navigator.mediaDevices,original=media.getUserMedia;
+   let context=null,buffer=null,destination=null;
+   media.getUserMedia=async()=>{
+    context=new AudioContext();
+    await context.resume();
+    const bytes=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+    buffer=await context.decodeAudioData(bytes.buffer);
+    destination=context.createMediaStreamDestination();
+    return destination.stream;
+   };
+   window.__voiceTestInput={
+    play(){
+     if(!context||!buffer||!destination)throw Error("Controlled microphone not ready");
+     const source=context.createBufferSource();
+     source.buffer=buffer;source.connect(destination);source.start();
+    },
+    async dispose(){
+     media.getUserMedia=original;
+     destination?.stream.getTracks().forEach(track=>track.stop());
+     await context?.close();
+    }
+   };
+  },phrase);
+  const bargeStart=events.length,interruptions=count("playback_interrupted"),completedBeforeBarge=count("turn_completed"),failuresBeforeBarge=count("voice_failure");
+  routed=null;
+  try{
+   await startListening();
+   await pause(500);
+   await page.evaluate(()=>window.__voiceTestInput.play());
+   const assertHealthy=async()=>{
+    assert.equal(count("voice_failure"),failuresBeforeBarge,"Unexpected failure in interruption scenario");
+    assert.notEqual(await page.locator("#voice-orb").getAttribute("data-state"),"error");
+   };
+   await until(async()=>{
+    await assertHealthy();
+    return await page.locator("#voice-orb").getAttribute("data-state")==="speaking";
+   },35000,"Initial spoken response never started");
+   assert.equal(count("turn_completed"),completedBeforeBarge,"Reply completed before interruption");
+   const interruptedAt=now();
+   await page.evaluate(()=>window.__voiceTestInput.play());
+   await until(async()=>{
+    await assertHealthy();
+    return count("playback_interrupted")>interruptions;
+   },5000,"Speech during playback did not interrupt the reply");
+   const interruptMs=now()-interruptedAt;
+   await until(async()=>{
+    await assertHealthy();
+    return count("turn_completed")>completedBeforeBarge;
+   },45000,"Follow-up turn after interruption did not complete");
+   const bargeEvents=events.slice(bargeStart);
+   assert.ok(bargeEvents.filter(e=>e.event==="recognition"&&e.matched===true).length>=2,"Both utterances must be recognized");
+   assert.ok(bargeEvents.some(e=>e.event==="synthesis"&&e.samples>24000),"No synthesized response after interruption");
+   runs.push({name:"speech-interruption",interruption_ms:interruptMs,completed_turns:count("turn_completed")-completedBeforeBarge});
+   await page.screenshot({path:join(output,"real-voice-interruption.png"),fullPage:true});
+   await page.locator("#voice-stop").click();
+   await until(()=>page.locator("#voice-start").isEnabled(),10000,"Interrupted session did not stop");
+  }finally{
+   await page.evaluate(()=>window.__voiceTestInput.dispose()).catch(()=>{});
+  }
   assert.deepEqual(errors,[]);
   console.log("Voice timing metrics:",JSON.stringify({platform:process.platform,preload_ms:preloadMs,runs}));
   await context.close();
