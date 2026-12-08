@@ -149,7 +149,19 @@ def synthetic_database(path):
     if sys.platform != "win32":
         storage.sqlcipher_module = lambda: sqlite3
         storage.load_or_create_key = lambda _path: bytes(32)
-    return storage.Database(ROOT / "isolated-conversation")
+    class ObservedDatabase(storage.Database):
+        def close(self):
+            try:
+                sessions = self.list_sessions()
+                for sid, _method, modality, _started, status in sessions:
+                    if modality == "voice":
+                        records = self.get_message_records(sid)
+                        emit("fixture_persistence", status=status,
+                             delivered_users=sum(r["role"] == "user" and r["delivery_status"] == "delivered" for r in records),
+                             delivered_assistants=sum(r["role"] == "assistant" and r["delivery_status"] == "delivered" for r in records))
+            finally:
+                super().close()
+    return ObservedDatabase(ROOT / "isolated-conversation")
 
 
 
