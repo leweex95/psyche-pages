@@ -89,6 +89,21 @@ test("real Worker runtime and SQLite binding: fail closed, login state, bridge p
   assert.equal(JSON.parse(result.text).state,"done");
   const consume=await request("/api/workspace/consume",{method:"POST",headers:browserHeaders,body:JSON.stringify({id})});
   assert.equal(consume.status,200);
+  // Cancellation is authenticated, same-origin and limited to the owning session.
+  const cancelId="R".repeat(43),cancelExpiry=Date.now()+60000;
+  assert.equal((await request("/api/workspace/submit",{method:"POST",headers:browserHeaders,body:JSON.stringify({id:cancelId,expires:cancelExpiry,packet})})).status,202);
+  assert.equal((await request("/api/voice-cancel",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify({id:cancelId})})).status,403);
+  assert.equal((await request("/api/voice-cancel",{method:"POST",headers:{...browserHeaders,Origin:"https://other.invalid"},body:JSON.stringify({id:cancelId})})).status,403);
+  const cancelClaim=await request("/bridge/workspace/poll",{method:"POST",headers:agentHeaders,body:'{"protocol":2,"busy":false}'});
+  assert.equal(JSON.parse(cancelClaim.text).job.id,cancelId);
+  try{
+   const backend=await open("/bridge/voice/"+cancelId,{Authorization:agentHeaders.Authorization});
+   const cancelled=await request("/api/voice-cancel",{method:"POST",headers:browserHeaders,body:JSON.stringify({id:cancelId})});
+   assert.equal(cancelled.status,200);
+   await until(()=>backend.ws.readyState===WebSocket.CLOSED);
+   assert.equal((await request("/api/workspace/result",{method:"POST",headers:browserHeaders,body:JSON.stringify({id:cancelId})})).status,404);
+   assert.equal((await request("/bridge/workspace/result",{method:"POST",headers:agentHeaders,body:JSON.stringify({protocol:2,id:cancelId,expires:cancelExpiry,packet})})).status,409);
+  }finally{for(const socket of sockets)socket.terminate();}
   const poll=await request("/bridge/poll",{method:"POST",headers:{Authorization:"Bearer "+fixtureEnv.PSYCHE_BRIDGE_TOKEN,"Content-Type":"application/json"},body:'{"protocol":1}'});
   assert.equal(poll.status,200);
   assert.deepEqual(JSON.parse(poll.text),{protocol:1,command:null});
