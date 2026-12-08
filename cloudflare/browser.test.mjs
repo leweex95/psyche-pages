@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
+import {createCipheriv,createDecipheriv,randomBytes} from "node:crypto";
 import {mkdir,mkdtemp,readFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -40,7 +41,7 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
  const pythonStep=async()=>JSON.parse((await promisify(execFile)("python3",["bridge-fixture.py",url],{timeout:10000})).stdout).acknowledged;
  const python=process.env.PSYCHE_FIXTURE_PYTHON||"python3";
  const output=process.env.PSYCHE_SCREENSHOTS||"/tmp/psyche-screenshots";await mkdir(output,{recursive:true});
- const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:["--no-sandbox"]});
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:["--no-sandbox","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
  try{
   for(const [name,width,height] of [["desktop",1365,900],["mobile",390,844]]){
    const context=await browser.newContext({viewport:{width,height},ignoreHTTPSErrors:true});
@@ -95,6 +96,37 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     assert.ok(await page.locator("#voice-start").isEnabled());
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Voice layout overflows viewport");
     await page.screenshot({path:output+"/voice-"+name+".png",fullPage:true});
+    // Browser adapter verification with generated microphone input and
+    // a synthetic encrypted WS peer. The real relay is tested in workerd,
+    // the real Python pipeline separately; no actual microphone or LLM.
+    let voiceFrames=0,voiceAck=false,voiceFailure=null,voiceClosed=false;
+    await page.routeWebSocket("wss://127.0.0.1:"+server.address().port+"/api/voice/**",ws=>{
+     const id=new URL(ws.url()).pathname.split("/").pop(),key=Buffer.from(Array.from({length:32},(_,i)=>i));
+     let down=0,up=0,started=false;
+     const aad=(dir,seq)=>Buffer.from("psyche-voice-v1|"+id+"|"+dir+"|"+seq);
+     const send=value=>{const seq=down++,header=Buffer.alloc(8);header.writeBigUInt64BE(BigInt(seq));const nonce=randomBytes(12),c=createCipheriv("aes-256-gcm",key,nonce);c.setAAD(aad("down",seq));const data=Buffer.concat([c.update(JSON.stringify(value)),c.final(),c.getAuthTag()]);ws.send(Buffer.concat([header,nonce,data]));};
+     ws.onMessage(data=>{
+      try{
+       assert.ok(Buffer.isBuffer(data));const seq=Number(data.readBigUInt64BE());assert.equal(seq,up++);
+       const d=createDecipheriv("aes-256-gcm",key,data.subarray(8,20));d.setAAD(aad("up",seq));d.setAuthTag(data.subarray(-16));
+       const value=JSON.parse(Buffer.concat([d.update(data.subarray(20,-16)),d.final()]).toString());
+       if(value.kind==="hello"){assert.equal(started,false);started=true;send({kind:"state",state:"listening"});}
+       else if(value.kind==="mic"){assert.equal(started,true);assert.equal(Buffer.from(value.pcm,"base64").length,3840);voiceFrames++;if(voiceFrames===1)send({kind:"audio",id:0,pcm:Buffer.alloc(4096).toString("base64")});}
+       else if(value.kind==="ack"){assert.equal(value.id,0);voiceAck=true;send({kind:"event",event:"turn_completed",turn:"synthetic"});}
+       else throw Error("Unexpected voice message");
+      }catch(e){voiceFailure=String(e);ws.close();}
+     });
+     ws.onClose(()=>{voiceClosed=true;});ws.send("ready");
+    });
+    await page.locator("#voice-start").click();
+    for(let i=0;i<120&&!voiceAck&&!voiceFailure;i++)await new Promise(r=>setTimeout(r,100));
+    assert.equal(voiceFailure,null);assert.ok(voiceFrames>0,"No generated microphone frames reached encrypted peer");assert.equal(voiceAck,true,"Browser playback was not acknowledged");
+    await page.screenshot({path:output+"/voice-active-"+name+".png",fullPage:true});
+    await page.locator("#voice-stop").click();
+    for(let i=0;i<50&&!voiceClosed;i++)await new Promise(r=>setTimeout(r,100));
+    assert.equal(voiceClosed,true,"Voice socket did not close");
+    assert.equal(await page.locator("#voice-state").textContent(),"Voice ended");
+
     await page.locator('[data-work-view="conversation"]').click();
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
