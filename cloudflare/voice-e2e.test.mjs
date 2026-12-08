@@ -116,8 +116,54 @@ test("real speech through browser, Worker and backend: multiple turns and restar
    await until(()=>page.locator("#voice-start").isEnabled(),10000,"Voice did not stop");
    await pause(2500);
   }
-  assert.deepEqual(errors,[]);
   assert.equal(count("voice_failure"),0);
+  // Fault injection uses a transparent Playwright proxy only for these extra
+  // sessions; the first five turns above still use direct browser WebSockets.
+  let routed=null;
+  await page.routeWebSocket("**/api/voice/**",route=>{
+   const server=route.connectToServer();
+   routed={route,server};
+  });
+  const startListening=async()=>{
+   const started=now();
+   await page.locator("#voice-start").click();
+   await until(async()=>{
+    assert.equal(agent?.exitCode,null,"Companion exited");
+    const s=await page.locator("#voice-orb").getAttribute("data-state");
+    assert.notEqual(s,"error",await page.locator("#voice-state").textContent());
+    return routed!==null&&(s==="listening"||s==="capturing");
+   },45000,"Voice failed to start after fault test");
+   return now()-started;
+  };
+  await startListening();
+  const firstRoute=routed;
+  const faultAt=now();
+  await firstRoute.route.close({code:1011,reason:"CI transport fault"});
+  await until(async()=>await page.locator("#voice-orb").getAttribute("data-state")==="error"
+   &&await page.locator("#voice-start").isEnabled(),10000,"Disconnect did not release browser voice");
+  const faultMs=now()-faultAt;
+  const failureMessage=await page.locator("#voice-state").textContent();
+  assert.match(failureMessage,/socket_closed|socket_error|browser_send_backlog/);
+  await page.screenshot({path:join(output,"real-voice-disconnect.png"),fullPage:true});
+  await pause(2500);
+  const failuresBeforeRecovery=count("voice_failure"),recoveryStart=events.length,beforeRecovery=count("turn_completed");
+  routed=null;
+  const recoveryMs=await startListening();
+  assert.notEqual(routed,firstRoute,"Recovery did not create a fresh voice connection");
+  assert.ok(recoveryMs<=limits.warm_ready_ms,"Recovery exceeded warm start limit");
+  await until(async()=>{
+   assert.equal(count("voice_failure"),failuresBeforeRecovery,"Unexpected failure after recovery");
+   assert.notEqual(await page.locator("#voice-orb").getAttribute("data-state"),"error");
+   return count("turn_completed")>beforeRecovery;
+  },60000,"No completed voice turn after disconnect");
+  const recovered=events.slice(recoveryStart);
+  assert.ok(recovered.some(e=>e.event==="recognition"&&e.matched===true),"No matched recognition after recovery");
+  assert.ok(recovered.some(e=>e.event==="synthesis"&&e.samples>24000),"No synthesized audio after recovery");
+  runs.push({name:"disconnect-recovery",fault_detection_ms:faultMs,ready_ms:recoveryMs,completed_turns:count("turn_completed")-beforeRecovery});
+  await page.screenshot({path:join(output,"real-voice-recovered.png"),fullPage:true});
+  await page.locator("#voice-stop").click();
+  await until(()=>page.locator("#voice-start").isEnabled(),10000,"Recovered voice did not stop");
+  assert.deepEqual(errors,[]);
   console.log("Voice timing metrics:",JSON.stringify({platform:process.platform,preload_ms:preloadMs,runs}));
   await context.close();
  }catch(e){
