@@ -1,5 +1,7 @@
 import { HTML, CSS, LOGIN, LOGIN_FAILED, JS } from "./shell.mjs";
 import { RemoteRelay } from "./relay.mjs";
+import { VoiceRelay } from "./voice-relay.mjs";
+import { VOICE_JS, VOICE_CAPTURE } from "./voice-assets.mjs";
 import { WORKSPACE_JS, WORKSPACE_HTML, WORKSPACE_CSS, WORKSPACE_CRYPTO } from "./workspace.mjs";
 
 const SESSION_SECONDS = 3600;
@@ -162,8 +164,12 @@ export class Control {
     this.sql.exec("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS bridge (singleton INTEGER PRIMARY KEY CHECK(singleton=1), seen INTEGER NOT NULL, ping TEXT, expires INTEGER, acknowledged INTEGER)");
     this.relay=new RemoteRelay(this.storage,this.sql,env.PSYCHE_GITHUB_USER_ID);
+    this.voice=new VoiceRelay(state,this.sql,env.PSYCHE_GITHUB_USER_ID);
   }
-  async alarm(){await this.relay.alarm();}
+  async alarm(){await this.relay.alarm();this.voice.revoke();}
+  webSocketMessage(socket,message){this.voice.message(socket,message);}
+  webSocketClose(socket){this.voice.disconnect(socket);}
+  webSocketError(socket){this.voice.disconnect(socket);}
   row(query,...args) {return this.sql.exec(query,...args).toArray()[0]||null;}
   prune(now) {
     this.sql.exec("DELETE FROM oauth WHERE expires <= ?",now);
@@ -210,6 +216,11 @@ export class Control {
   async fetch(request) {
     const env=this.env,url=new URL(request.url),path=url.pathname,now=Date.now();
     if(!configured(env)||url.origin!==validOrigin(env)) return unavailable(request);
+    if(path.startsWith("/bridge/voice/")) {
+      const auth=request.headers.get("Authorization")||"";
+      if(request.method!=="GET"||!auth.startsWith("Bearer ")||!(await secretMatch(auth.slice(7),env.PSYCHE_BRIDGE_TOKEN))||request.headers.has("Origin")||request.headers.has("Cookie"))return deny(request);
+      return this.voice.open(request,path.slice("/bridge/voice/".length),"backend",null,now);
+    }
     if(["/bridge/poll","/bridge/ack","/bridge/workspace/poll","/bridge/workspace/result"].includes(path)) return this.bridge(request,path,now);
     if(path==="/auth/login") {
       if(request.method!=="POST") return method(request);
@@ -253,6 +264,7 @@ export class Control {
       // Bound state and allow the same owner to sign in on multiple devices.
       this.sql.exec("DELETE FROM sessions WHERE token IN (SELECT token FROM sessions ORDER BY expires DESC, token DESC LIMIT -1 OFFSET 4)");
       this.sql.exec("INSERT INTO sessions(token,owner,expires) VALUES(?,?,?)",sessionHash,owner,created+SESSION_SECONDS*1000);
+      this.voice.revoke(created);
       return redirect(request,"/",[...clear,cookie(SESSION_COOKIE,session,SESSION_SECONDS)]);
     }
     const session=await this.session(request,now);
@@ -262,14 +274,23 @@ export class Control {
       if(session) {
         if(path==="/auth/logout-all") this.sql.exec("DELETE FROM sessions WHERE owner=?",env.PSYCHE_GITHUB_USER_ID);
         else this.sql.exec("DELETE FROM sessions WHERE token=?",session);
-        this.relay.prune(Date.now());
+        this.relay.prune(Date.now());this.voice.revoke();
       }
       return redirect(request,"/",[cookie(SESSION_COOKIE,"",0),cookie(OAUTH_COOKIE,"",0)]);
     }
     // Login and a content-free stylesheet are the only public UI routes.
     if(path==="/styles.css" && ["GET","HEAD"].includes(request.method)) return respond(request,200,CSS+WORKSPACE_CSS,"text/css; charset=utf-8");
-    if(path==="/" && ["GET","HEAD"].includes(request.method)) return html(request,200,session?HTML.replace("</main>",WORKSPACE_HTML+"</main>").replace("</head>",'<script type="module" src="/workspace.js"></script></head>'):url.searchParams.get("login")==="failed"?LOGIN_FAILED(url.searchParams.get("reason")):LOGIN);
+    if(path==="/" && ["GET","HEAD"].includes(request.method)) {
+      if(session)return respond(request,200,HTML.replace("</main>",WORKSPACE_HTML+"</main>").replace("</head>",'<script type="module" src="/workspace.js"></script></head>'),"text/html; charset=utf-8",{"Referrer-Policy":"same-origin","Permissions-Policy":"camera=(), microphone=(self), geolocation=()","Content-Security-Policy":SECURITY["Content-Security-Policy"].replace("connect-src 'self'","connect-src 'self' "+validOrigin(env).replace("https:","wss:"))});
+      return html(request,200,url.searchParams.get("login")==="failed"?LOGIN_FAILED(url.searchParams.get("reason")):LOGIN);
+    }
     if(!session) return deny(request);
+    if(path.startsWith("/api/voice/")) {
+      if(request.method!=="GET"||!sameOrigin(request,env))return deny(request);
+      return this.voice.open(request,path.slice("/api/voice/".length),"browser",session,now);
+    }
+    if(path==="/voice.js" && ["GET","HEAD"].includes(request.method))return respond(request,200,VOICE_JS,"text/javascript; charset=utf-8");
+    if(path==="/voice-capture.js" && ["GET","HEAD"].includes(request.method))return respond(request,200,VOICE_CAPTURE,"text/javascript; charset=utf-8");
     if(path==="/workspace-crypto.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,WORKSPACE_CRYPTO,"text/javascript; charset=utf-8");
     if(path==="/workspace.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,WORKSPACE_JS,"text/javascript; charset=utf-8");
     if(path==="/app.js" && ["GET","HEAD"].includes(request.method)) return respond(request,200,JS,"text/javascript; charset=utf-8");

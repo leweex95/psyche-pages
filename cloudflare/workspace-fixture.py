@@ -108,6 +108,16 @@ app.app.turn = turn
 guard = ReplayGuard(Path("synthetic-replay"), read, write)
 client = RemoteBridgeClient("https://psyche-private.fixture.workers.dev", "B" * 43,
                             bytes(range(32)), app=app, guard=guard, opener=TestOpener())
+class BrowserVoiceFixture:
+    # Browser test supplies generated audio and a synthetic encrypted WS peer.
+    # Never invoke speech models, providers or real database from this adapter.
+    active = False
+
+    def prepare(self, ident, body):
+        assert body["mode"] == "test" and body["consent"] is True and body["auto_extract"] is False
+        return {"id": ident, "mode": "test", "max_seconds": 900}
+
+client.voice = BrowserVoiceFixture()
 try:
     while True:
         client.step()

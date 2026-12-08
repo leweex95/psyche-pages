@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import https from "node:https";
+import WebSocket from "ws";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -63,6 +64,25 @@ test("real Worker runtime and SQLite binding: fail closed, login state, bridge p
   assert.equal(submit.status,202,"Native relay submit failed: "+submit.text);
   const claim=await request("/bridge/workspace/poll",{method:"POST",headers:agentHeaders,body:'{"protocol":2,"busy":false}'});
   assert.equal(JSON.parse(claim.text).job.id,id);
+  // Real hibernatable WebSocket route: claimed job is bound to the
+  // owner session, then opaque frames flow in both directions.
+  const sockets=[];
+  const open=(path,headers)=>new Promise((resolve,reject)=>{
+   const ws=new WebSocket("wss://127.0.0.1:"+port+path,{rejectUnauthorized:false,headers:{Host:new URL(origin).hostname,...headers},handshakeTimeout:5000});
+   sockets.push(ws);const messages=[];ws.on("message",(data,binary)=>messages.push(binary?Buffer.from(data):data.toString()));
+   ws.on("error",reject);ws.once("open",()=>resolve({ws,messages}));
+  });
+  const until=async(fn)=>{for(let i=0;i<100;i++){if(fn())return;await new Promise(r=>setTimeout(r,50));}assert.fail("Voice relay event timeout");};
+  try{
+   const backend=await open("/bridge/voice/"+id,{Authorization:agentHeaders.Authorization});
+   const browser=await open("/api/voice/"+id,{Cookie:session,Origin:origin});
+   await until(()=>backend.messages.length&&browser.messages.length);
+   assert.equal(backend.messages.shift(),"ready");assert.equal(browser.messages.shift(),"ready");
+   const opaque=Buffer.alloc(64,7);
+   browser.ws.send(opaque);await until(()=>backend.messages.length>0);assert.deepEqual(backend.messages.shift(),opaque);
+   backend.ws.send(opaque);await until(()=>browser.messages.length>0);assert.deepEqual(browser.messages.shift(),opaque);
+   browser.ws.close();await until(()=>backend.ws.readyState===WebSocket.CLOSED);
+  }finally{for(const socket of sockets)socket.terminate();}
   const complete=await request("/bridge/workspace/result",{method:"POST",headers:agentHeaders,body:JSON.stringify({protocol:2,id,expires,packet})});
   assert.equal(complete.status,200);
   const result=await request("/api/workspace/result",{method:"POST",headers:browserHeaders,body:JSON.stringify({id})});

@@ -31,7 +31,7 @@ export const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Psyche · private workspace</title><link rel="stylesheet" href="/styles.css"><script defer src="/app.js"></script></head>
 <body><aside><div class="brand">Psyche<span>.</span></div><p class="eyebrow">PRIVATE WORKSPACE</p>
-<nav aria-label="Workspace"><span>Personal workspace</span><span>Voice · later milestone</span></nav>
+<nav aria-label="Workspace"><span>Personal workspace</span><span>Voice · experimental</span></nav>
 <div class="sidefoot"><p>Private POC · Owner-only access</p><form action="/auth/logout" method="post"><button class="logout" type="submit">Sign out</button></form><form action="/auth/logout-all" method="post"><button class="logout" type="submit">Sign out all devices</button></form></div></aside>
 <main><header><span>PSYCHE / PERSONAL WORKSPACE</span><span class="verified">Authenticated</span></header>
 <section class="intro" id="connection-intro"><p class="eyebrow">STEP 02 / PRIVATE CONNECTION</p><h1>Your private workspace</h1><p>Verify the connection to the computer running Psyche. No inbound port or purchased domain is needed. Unlock the encrypted workspace only after explicitly enabling it on Windows.</p></section>

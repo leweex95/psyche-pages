@@ -258,3 +258,19 @@ test("workspace assets and data routes never appear before OAuth",async()=>{
   assert.equal((await f.request(path)).status,403);
  }
 });
+
+
+test("voice assets and upgrades are restricted to authenticated workspace",async()=>{
+ const f=fixture(),session=await f.login(),id="A".repeat(43);
+ const publicPage=await f.request("/");
+ assert.match(publicPage.headers.get("permissions-policy"),/microphone=\(\)/);
+ for(const path of ["/voice.js","/voice-capture.js","/api/voice/"+id]){
+  assert.equal((await f.request(path)).status,403);
+ }
+ const privatePage=await f.request("/",{headers:{Cookie:session}});
+ assert.match(privatePage.headers.get("permissions-policy"),/microphone=\(self\)/);
+ assert.match(await privatePage.text(),/id="voice-orb"/);
+ assert.equal((await f.request("/voice.js",{headers:{Cookie:session}})).status,200);
+ assert.equal((await f.request("/api/voice/"+id,{headers:{Cookie:session,Origin:"https://evil.invalid",Upgrade:"websocket"}})).status,403);
+ assert.equal((await f.request("/bridge/voice/"+id,{headers:{Upgrade:"websocket"}})).status,403);
+});

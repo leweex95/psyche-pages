@@ -30,7 +30,7 @@ jobs:
         env:
           WRANGLER_SEND_METRICS: 'false'
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
-        run: npm install --no-save --package-lock=false wrangler@4.171.0 playwright@1.58.2
+        run: npm install --no-save --package-lock=false wrangler@4.171.0 playwright@1.58.2 ws@8.18.3
       - name: Validate Wrangler deployment bundle (no upload)
         env:
           WRANGLER_SEND_METRICS: 'false'
@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: f5f993f074c19a2d8a64efbd61543e6c095b84ed
+          ref: 45009df7ddd24638c7cad90dff599bf317131cae
           path: backend-fixture
           sparse-checkout: |
             src
