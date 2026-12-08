@@ -118,28 +118,36 @@ test("real speech through browser, Worker and backend: multiple turns and restar
    await pause(2500);
   }
   assert.equal(count("voice_failure"),0);
-  // Fault injection uses a transparent Playwright proxy only for these extra
-  // sessions; the first five turns above still use direct browser WebSockets.
-  let routed=null;
-  await page.routeWebSocket("**/api/voice/**",route=>{
-   const server=route.connectToServer();
-   routed={route,server};
+  // Track actual native browser sockets without Playwright's WebSocket
+  // routing proxy (which can break the fixture's loopback TLS/host mapping).
+  // Do not invoke the application's stop method: exercise its onclose path.
+  await page.evaluate(()=>{
+   const NativeSocket=window.WebSocket;
+   window.__voiceTestSockets=[];
+   window.WebSocket=new Proxy(NativeSocket,{
+    construct(target,args,newTarget){
+     const socket=Reflect.construct(target,args,newTarget);
+     if(new URL(socket.url).pathname.startsWith("/api/voice/"))window.__voiceTestSockets.push(socket);
+     return socket;
+    }
+   });
   });
+  const socketCount=()=>page.evaluate(()=>window.__voiceTestSockets.length);
   const startListening=async()=>{
-   const started=now();
+   const before=await socketCount(),started=now();
    await page.locator("#voice-start").click();
    await until(async()=>{
     assert.equal(agent?.exitCode,null,"Companion exited");
     const s=await page.locator("#voice-orb").getAttribute("data-state");
     assert.notEqual(s,"error",await page.locator("#voice-state").textContent());
-    return routed!==null&&(s==="listening"||s==="capturing");
-   },45000,"Voice failed to start after fault test");
+    return (await socketCount())>before&&(s==="listening"||s==="capturing");
+   },45000,"Voice failed to reach listening with fresh native socket");
    return now()-started;
   };
   await startListening();
-  const firstRoute=routed;
+  const firstSocket=await page.evaluate(()=>window.__voiceTestSockets.at(-1).url);
   const faultAt=now();
-  await firstRoute.route.close({code:1011,reason:"CI transport fault"});
+  await page.evaluate(()=>window.__voiceTestSockets.at(-1).close(4001,"CI transport fault"));
   await until(async()=>await page.locator("#voice-orb").getAttribute("data-state")==="error"
    &&await page.locator("#voice-start").isEnabled(),10000,"Disconnect did not release browser voice");
   const faultMs=now()-faultAt;
@@ -148,9 +156,8 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.screenshot({path:join(output,"real-voice-disconnect.png"),fullPage:true});
   await pause(2500);
   const failuresBeforeRecovery=count("voice_failure"),recoveryStart=events.length,beforeRecovery=count("turn_completed");
-  routed=null;
   const recoveryMs=await startListening();
-  assert.notEqual(routed,firstRoute,"Recovery did not create a fresh voice connection");
+  assert.notEqual(await page.evaluate(()=>window.__voiceTestSockets.at(-1).url),firstSocket,"Recovery did not create a fresh voice connection");
   assert.ok(recoveryMs<=limits.warm_ready_ms,"Recovery exceeded warm start limit");
   await until(async()=>{
    assert.equal(count("voice_failure"),failuresBeforeRecovery,"Unexpected failure after recovery");
@@ -194,7 +201,6 @@ test("real speech through browser, Worker and backend: multiple turns and restar
    };
   },phrase);
   const bargeStart=events.length,interruptions=count("playback_interrupted"),completedBeforeBarge=count("turn_completed"),failuresBeforeBarge=count("voice_failure");
-  routed=null;
   try{
    await startListening();
    await pause(500);
@@ -246,7 +252,6 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#voice-consent").check();
   assert.ok(await page.locator("#voice-start").isEnabled());
   const conversationStart=events.length,conversationTurns=count("turn_completed"),conversationFailures=count("voice_failure");
-  routed=null;
   const conversationReady=await startListening();
   await until(async()=>{
    assert.equal(count("voice_failure"),conversationFailures,"Conversation failed");
