@@ -112,7 +112,7 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     // Browser adapter verification with generated microphone input and
     // a synthetic encrypted WS peer. The real relay is tested in workerd,
     // the real Python pipeline separately; no actual microphone or LLM.
-    let voiceFrames=0,voiceAck=false,voiceFailure=null,voiceClosed=false;
+    let voiceFrames=0,voiceAck=0,voiceFailure=null,voiceClosed=false;
     voicePeer=(ws,id)=>{
      const key=Buffer.from(Array.from({length:32},(_,i)=>i));
      let down=0,up=0,started=false;
@@ -123,22 +123,30 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
        assert.ok(binary&&Buffer.isBuffer(data));const seq=Number(data.readBigUInt64BE());assert.equal(seq,up++);
        const d=createDecipheriv("aes-256-gcm",key,data.subarray(8,20));d.setAAD(aad("up",seq));d.setAuthTag(data.subarray(-16));
        const value=JSON.parse(Buffer.concat([d.update(data.subarray(20,-16)),d.final()]).toString());
-       if(value.kind==="hello"){assert.equal(started,false);started=true;send({kind:"state",state:"listening"});}
+       if(value.kind==="hello"){assert.equal(started,false);started=true;send({kind:"state",state:"preparing"});send({kind:"state",state:"listening"});}
        else if(value.kind==="mic"){assert.equal(started,true);assert.equal(Buffer.from(value.pcm,"base64").length,3840);voiceFrames++;if(voiceFrames===1)send({kind:"audio",id:0,pcm:Buffer.alloc(4096).toString("base64")});}
-       else if(value.kind==="ack"){assert.equal(value.id,0);voiceAck=true;send({kind:"event",event:"turn_completed",turn:"synthetic"});}
+       else if(value.kind==="ack"){assert.equal(value.id,voiceAck);voiceAck++;send({kind:"event",event:"turn_completed",turn:"synthetic-"+voiceAck});if(voiceAck<4){send({kind:"event",event:"speech_started",turn:"synthetic-"+voiceAck});send({kind:"audio",id:voiceAck,pcm:Buffer.alloc(4096).toString("base64")});}}
        else throw Error("Unexpected voice message");
       }catch(e){voiceFailure=String(e);ws.close();}
      });
      ws.on("close",()=>{voiceClosed=true;});ws.on("error",e=>{voiceFailure=String(e);});ws.send("ready");
     };
     await page.locator("#voice-start").click();
-    for(let i=0;i<120&&!voiceAck&&!voiceFailure;i++)await new Promise(r=>setTimeout(r,100));
-    assert.equal(voiceFailure,null);assert.ok(voiceFrames>0,"No generated microphone frames reached encrypted peer");assert.equal(voiceAck,true,"Browser playback was not acknowledged");
+    for(let i=0;i<120&&voiceAck<4&&!voiceFailure;i++)await new Promise(r=>setTimeout(r,100));
+    assert.equal(voiceFailure,null);assert.ok(voiceFrames>0,"No generated microphone frames reached encrypted peer");assert.equal(voiceAck,4,"Browser playback was not acknowledged across four turns");
     await page.screenshot({path:output+"/voice-active-"+name+".png",fullPage:true});
     await page.locator("#voice-stop").click();
     for(let i=0;i<50&&!voiceClosed;i++)await new Promise(r=>setTimeout(r,100));
     assert.equal(voiceClosed,true,"Voice socket did not close");voicePeer=null;
     assert.equal(await page.locator("#voice-state").textContent(),"Voice ended");
+    // Separate session: display a bounded remote failure rather than a generic red orb.
+    voicePeer=(ws,id)=>{
+     const key=Buffer.from(Array.from({length:32},(_,i)=>i));
+     ws.on("message",()=>{const header=Buffer.alloc(8),nonce=randomBytes(12),c=createCipheriv("aes-256-gcm",key,nonce);c.setAAD(Buffer.from("psyche-voice-v1|"+id+"|down|0"));const data=Buffer.concat([c.update(JSON.stringify({kind:"state",state:"error",code:"speech_synthesis_failed"})),c.final(),c.getAuthTag()]);ws.send(Buffer.concat([header,nonce,data]));});ws.send("ready");
+    };
+    await page.locator("#voice-start").click();
+    await page.waitForFunction(()=>document.querySelector("#voice-state").textContent.includes("[speech_synthesis_failed]"),{},{timeout:20000});
+    assert.ok(await page.locator("#voice-start").isEnabled());voicePeer=null;
 
     await page.locator('[data-work-view="conversation"]').click();
     await page.locator("#conversation-consent").check();
