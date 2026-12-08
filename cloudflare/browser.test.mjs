@@ -88,6 +88,13 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Settings layout overflows viewport");
     assert.ok(await page.locator("#connection-panel").isHidden());
     await page.screenshot({path:output+"/settings-"+name+".png",fullPage:true});
+    await page.locator('[data-work-view="voice"]').click();
+    assert.equal(await page.locator("#voice-mode").inputValue(),"test");
+    assert.ok(await page.locator("#voice-start").isDisabled());
+    await page.locator("#voice-consent").check();
+    assert.ok(await page.locator("#voice-start").isEnabled());
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Voice layout overflows viewport");
+    await page.screenshot({path:output+"/voice-"+name+".png",fullPage:true});
     await page.locator('[data-work-view="conversation"]').click();
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
