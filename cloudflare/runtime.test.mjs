@@ -100,7 +100,10 @@ test("real Worker runtime and SQLite binding: fail closed, login state, bridge p
    const backend=await open("/bridge/voice/"+cancelId,{Authorization:agentHeaders.Authorization});
    const cancelled=await request("/api/voice-cancel",{method:"POST",headers:browserHeaders,body:JSON.stringify({id:cancelId})});
    assert.equal(cancelled.status,200);
-   await until(()=>backend.ws.readyState===WebSocket.CLOSED);
+   // A server-initiated close frame can leave the ws client in CLOSING
+   // while the transport completes its handshake; a revoked peer cannot rejoin.
+   await until(()=>backend.ws.readyState===WebSocket.CLOSING||backend.ws.readyState===WebSocket.CLOSED);
+   await assert.rejects(open("/api/voice/"+cancelId,{Cookie:session,Origin:origin}),/409|403/);
    assert.equal((await request("/api/workspace/result",{method:"POST",headers:browserHeaders,body:JSON.stringify({id:cancelId})})).status,404);
    assert.equal((await request("/bridge/workspace/result",{method:"POST",headers:agentHeaders,body:JSON.stringify({protocol:2,id:cancelId,expires:cancelExpiry,packet})})).status,409);
   }finally{for(const socket of sockets)socket.terminate();}
