@@ -1,10 +1,11 @@
 // Real browser + actual workerd/SQLite relay + actual companion speech models.
 import test from "node:test";
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
+import {spawn,spawnSync} from "node:child_process";
 import https from "node:https";
-import {mkdtemp,mkdir,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,mkdir,rm,writeFile,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
+import {performance} from "node:perf_hooks";
 import {join,resolve} from "node:path";
 import {chromium} from "playwright";
 import {fixtureEnv,origin,authCookie} from "./fixture.mjs";
@@ -16,17 +17,23 @@ async function until(fn,ms,label){
 }
 async function terminate(proc){
  if(!proc||proc.exitCode!==null)return;
- proc.kill("SIGTERM");
+ if(process.platform==="win32"){
+  if(proc.pid)spawnSync("taskkill.exe",["/PID",String(proc.pid),"/T","/F"],{stdio:"ignore",timeout:10000});
+ }else proc.kill("SIGTERM");
  await Promise.race([new Promise(r=>proc.once("exit",r)),pause(3000)]);
  if(proc.exitCode===null)proc.kill("SIGKILL");
 }
-test("real speech through browser, Worker and backend: multiple turns and restart",{timeout:420000},async()=>{
+test("real speech through browser, Worker and backend: multiple turns and restart",{timeout:540000},async()=>{
  const state=await mkdtemp(join(tmpdir(),"psyche-real-voice-"));
  const output=resolve(process.env.PSYCHE_VOICE_ARTIFACTS||join(state,"artifacts"));
  const modelRoot=resolve(process.env.PSYCHE_VOICE_MODEL_ROOT);
  const port=8791,host=new URL(origin).hostname;
  await mkdir(output,{recursive:true});
  const events=[],runs=[],errors=[];
+ const clock=performance.now();
+ const now=()=>Math.round(performance.now()-clock);
+ const limits={preload_ms:120000,warm_ready_ms:20000,recognition_to_completion_ms:30000};
+ let preloadMs=null;
  let agent,worker,browser,page,workerLog="",agentLog="",tail="";
  const request=(path,{method="GET",headers={}}={})=>new Promise((resolve,reject)=>{
   const req=https.request({hostname:"127.0.0.1",port,path,method,headers:{Host:host,...headers},
@@ -39,7 +46,8 @@ test("real speech through browser, Worker and backend: multiple turns and restar
  try{
   const args=["dev","runtime-fixture.mjs","--local","--ip","127.0.0.1","--port",String(port),"--local-protocol","https","--local-upstream",host,"--persist-to",state];
   for(const [key,value] of Object.entries(fixtureEnv))args.push("--var",key+":"+value);
-  worker=spawn("./node_modules/.bin/wrangler",args,{env:{...process.env,WRANGLER_SEND_METRICS:"false"},stdio:["ignore","pipe","pipe"]});
+  worker=spawn(process.execPath,[resolve("node_modules/wrangler/bin/wrangler.js"),...args],{env:{...process.env,WRANGLER_SEND_METRICS:"false"},stdio:["ignore","pipe","pipe"]});
+  worker.on("error",e=>{workerLog+=String(e)});
   for(const stream of [worker.stdout,worker.stderr])stream.on("data",b=>{workerLog=(workerLog+b).slice(-6000)});
   await until(async()=>{try{return (await request("/")).status===200}catch{return false}},45000,"Local Worker failed to start");
   const login=await request("/auth/login",{method:"POST",headers:{Origin:origin}});
@@ -49,11 +57,16 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   assert.equal(callback.status,303);
   assert.equal(callback.headers.location,"/");
   const cookie=callback.headers["set-cookie"].find(x=>x.startsWith(authCookie+"=")).split(";")[0].split("=")[1];
+  const preloadStarted=now();
   agent=spawn(process.env.PSYCHE_FIXTURE_PYTHON,["voice-e2e.py",String(port),modelRoot],{env:{...process.env,HF_HUB_OFFLINE:"1",TRANSFORMERS_OFFLINE:"1",HF_HUB_DISABLE_TELEMETRY:"1"},stdio:["ignore","pipe","pipe"]});
-  agent.stdout.on("data",chunk=>{tail+=chunk.toString();let i;while((i=tail.indexOf("\n"))>=0){const line=tail.slice(0,i);tail=tail.slice(i+1);try{const e=JSON.parse(line);events.push(e)}catch{}}});
+  agent.stdout.on("data",chunk=>{tail+=chunk.toString();let i;while((i=tail.indexOf("\n"))>=0){const line=tail.slice(0,i);tail=tail.slice(i+1);try{const e=JSON.parse(line);events.push({...e,at_ms:now()})}catch{}}});
+  agent.on("error",e=>{agentLog+=String(e)});
   agent.stderr.on("data",b=>{agentLog=(agentLog+b).slice(-4000)});
   await until(()=>{check();return count("models_ready")>=1},120000,"Local model preload timed out");
-  browser=await chromium.launch({executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:[
+  preloadMs=now()-preloadStarted;
+  assert.ok(preloadMs<=limits.preload_ms,"Model preload exceeded limit");
+  const chrome=process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:process.platform==="win32"?{channel:"chrome"}:{executablePath:"/usr/bin/google-chrome"};
+  browser=await chromium.launch({...chrome,args:[
    "--no-sandbox","--no-proxy-server","--host-resolver-rules=MAP "+host+" 127.0.0.1:"+port,
    "--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream",
    "--use-file-for-fake-audio-capture="+join(modelRoot,"microphone.wav"),
@@ -70,34 +83,201 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#pair-key").fill(Buffer.from(Array.from({length:32},(_,i)=>i)).toString("base64url"));
   await page.locator("#pair-open").click();
   await page.locator("#remote-workspace").waitFor({state:"visible",timeout:30000});
-  await page.locator('[data-work-view="voice"]').click();
+  assert.ok(await page.locator("#view-voice").isVisible(),"Workspace should open directly in voice");
+  assert.equal(await page.locator("#voice-mode").inputValue(),"test");
   await page.locator("#voice-consent").check();
   for(const [name,target] of [["desktop",3],["mobile-width-restart",2]]){
    if(name!=="desktop")await page.setViewportSize({width:390,height:844});
-   const before=count("turn_completed"),recognitions=count("recognition"),started=Date.now();
+   const before=count("turn_completed"),eventStart=events.length,started=now();
    await page.locator("#voice-start").click();
    await until(async()=>{check();const s=await page.locator("#voice-orb").getAttribute("data-state");assert.notEqual(s,"error",await page.locator("#voice-state").textContent());return s==="listening"||s==="capturing"},45000,"Voice failed to reach listening");
-   const readyMs=Date.now()-started;
+   const readyMs=now()-started;
+   assert.ok(readyMs<=limits.warm_ready_ms,`Warm voice start took ${readyMs} ms`);
    await until(async()=>{check();assert.notEqual(await page.locator("#voice-orb").getAttribute("data-state"),"error",await page.locator("#voice-state").textContent());return count("turn_completed")>=before+target},110000,"Consecutive real voice turns did not complete");
-   const observed=events.filter(e=>e.event==="recognition").slice(recognitions);
-   assert.ok(observed.filter(e=>e.matched===true).length>=target,"Generated speech recognition did not match target words");
-   assert.ok(events.some(e=>e.event==="synthesis"&&e.samples>24000),"No actual synthesized audio");
+   const observed=events.slice(eventStart);
+   const turns=[];
+   let recognition=null,synthesis=null;
+   for(const e of observed){
+    if(e.event==="recognition")recognition=e;
+    if(e.event==="synthesis")synthesis=e;
+    if(e.event==="turn_completed"){
+     assert.ok(recognition?.matched,"Completed turn has no matching recognition");
+     assert.ok(synthesis?.samples>24000,"Completed turn has no substantial synthesized audio");
+     const responseMs=e.at_ms-recognition.at_ms;
+     assert.ok(responseMs>=0&&responseMs<=limits.recognition_to_completion_ms,`Recognition to completion took ${responseMs} ms`);
+     turns.push({recognition_ms:recognition.elapsed_ms,recognition_to_completion_ms:responseMs,synthesis_samples:synthesis.samples});
+     recognition=null;synthesis=null;
+    }
+   }
+   assert.ok(turns.length>=target,"Insufficient independently verified turns");
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Voice layout overflow");
-   runs.push({name,ready_ms:readyMs,completed_turns:count("turn_completed")-before,matched_recognitions:observed.filter(e=>e.matched).length});
+   runs.push({name,ready_ms:readyMs,completed_turns:count("turn_completed")-before,matched_recognitions:observed.filter(e=>e.event==="recognition"&&e.matched).length,turns});
    await page.screenshot({path:join(output,"real-voice-"+name+".png"),fullPage:true});
    await page.locator("#voice-stop").click();
    await until(()=>page.locator("#voice-start").isEnabled(),10000,"Voice did not stop");
    await pause(2500);
   }
-  assert.deepEqual(errors,[]);
   assert.equal(count("voice_failure"),0);
+  // Track actual native browser sockets without Playwright's WebSocket
+  // routing proxy (which can break the fixture's loopback TLS/host mapping).
+  // Do not invoke the application's stop method: exercise its onclose path.
+  await page.evaluate(()=>{
+   const NativeSocket=window.WebSocket;
+   window.__voiceTestSockets=[];
+   window.WebSocket=new Proxy(NativeSocket,{
+    construct(target,args,newTarget){
+     const socket=Reflect.construct(target,args,newTarget);
+     if(new URL(socket.url).pathname.startsWith("/api/voice/"))window.__voiceTestSockets.push(socket);
+     return socket;
+    }
+   });
+  });
+  const socketCount=()=>page.evaluate(()=>window.__voiceTestSockets.length);
+  const startListening=async()=>{
+   const before=await socketCount(),started=now();
+   await page.locator("#voice-start").click();
+   await until(async()=>{
+    assert.equal(agent?.exitCode,null,"Companion exited");
+    const s=await page.locator("#voice-orb").getAttribute("data-state");
+    assert.notEqual(s,"error",await page.locator("#voice-state").textContent());
+    return (await socketCount())>before&&(s==="listening"||s==="capturing");
+   },45000,"Voice failed to reach listening with fresh native socket");
+   return now()-started;
+  };
+  await startListening();
+  const firstSocket=await page.evaluate(()=>window.__voiceTestSockets.at(-1).url);
+  const faultAt=now();
+  await page.evaluate(()=>window.__voiceTestSockets.at(-1).close(4001,"CI transport fault"));
+  await until(async()=>await page.locator("#voice-orb").getAttribute("data-state")==="error"
+   &&await page.locator("#voice-start").isEnabled(),10000,"Disconnect did not release browser voice");
+  const faultMs=now()-faultAt;
+  const failureMessage=await page.locator("#voice-state").textContent();
+  assert.match(failureMessage,/socket_closed|socket_error|browser_send_backlog/);
+  await page.screenshot({path:join(output,"real-voice-disconnect.png"),fullPage:true});
+  await pause(2500);
+  const failuresBeforeRecovery=count("voice_failure"),recoveryStart=events.length,beforeRecovery=count("turn_completed");
+  const recoveryMs=await startListening();
+  assert.notEqual(await page.evaluate(()=>window.__voiceTestSockets.at(-1).url),firstSocket,"Recovery did not create a fresh voice connection");
+  assert.ok(recoveryMs<=limits.warm_ready_ms,"Recovery exceeded warm start limit");
+  await until(async()=>{
+   assert.equal(count("voice_failure"),failuresBeforeRecovery,"Unexpected failure after recovery");
+   assert.notEqual(await page.locator("#voice-orb").getAttribute("data-state"),"error");
+   return count("turn_completed")>beforeRecovery;
+  },60000,"No completed voice turn after disconnect");
+  const recovered=events.slice(recoveryStart);
+  assert.ok(recovered.some(e=>e.event==="recognition"&&e.matched===true),"No matched recognition after recovery");
+  assert.ok(recovered.some(e=>e.event==="synthesis"&&e.samples>24000),"No synthesized audio after recovery");
+  runs.push({name:"disconnect-recovery",fault_detection_ms:faultMs,ready_ms:recoveryMs,completed_turns:count("turn_completed")-beforeRecovery});
+  await page.screenshot({path:join(output,"real-voice-recovered.png"),fullPage:true});
+  await page.locator("#voice-stop").click();
+  await until(()=>page.locator("#voice-start").isEnabled(),10000,"Recovered voice did not stop");
+  await pause(2500);
+  // Controlled MediaStream for the interruption scenario only. Keep the
+  // production worklet, encrypted transport, native VAD/STT/TTS and player.
+  // Trigger speech while the actual reply is playing, not on a fixed timer.
+  const phrase=(await readFile(join(modelRoot,"phrase.wav"))).toString("base64");
+  await page.evaluate(encoded=>{
+   const media=navigator.mediaDevices,original=media.getUserMedia;
+   let context=null,buffer=null,destination=null;
+   media.getUserMedia=async()=>{
+    context=new AudioContext();
+    await context.resume();
+    const bytes=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+    buffer=await context.decodeAudioData(bytes.buffer);
+    destination=context.createMediaStreamDestination();
+    return destination.stream;
+   };
+   window.__voiceTestInput={
+    play(){
+     if(!context||!buffer||!destination)throw Error("Controlled microphone not ready");
+     const source=context.createBufferSource();
+     source.buffer=buffer;source.connect(destination);source.start();
+    },
+    async dispose(){
+     media.getUserMedia=original;
+     destination?.stream.getTracks().forEach(track=>track.stop());
+     await context?.close();
+    }
+   };
+  },phrase);
+  const bargeStart=events.length,interruptions=count("playback_interrupted"),completedBeforeBarge=count("turn_completed"),failuresBeforeBarge=count("voice_failure");
+  try{
+   await startListening();
+   await pause(500);
+   await page.evaluate(()=>window.__voiceTestInput.play());
+   const assertHealthy=async()=>{
+    assert.equal(count("voice_failure"),failuresBeforeBarge,"Unexpected failure in interruption scenario");
+    assert.notEqual(await page.locator("#voice-orb").getAttribute("data-state"),"error");
+   };
+   await until(async()=>{
+    await assertHealthy();
+    return await page.locator("#voice-orb").getAttribute("data-state")==="speaking";
+   },35000,"Initial spoken response never started");
+   assert.equal(count("turn_completed"),completedBeforeBarge,"Reply completed before interruption");
+   const interruptedAt=now();
+   await page.evaluate(()=>window.__voiceTestInput.play());
+   await until(async()=>{
+    await assertHealthy();
+    return count("playback_interrupted")>interruptions;
+   },5000,"Speech during playback did not interrupt the reply");
+   const interruptMs=now()-interruptedAt;
+   await until(async()=>{
+    await assertHealthy();
+    return count("turn_completed")>completedBeforeBarge;
+   },45000,"Follow-up turn after interruption did not complete");
+   const bargeEvents=events.slice(bargeStart);
+   assert.ok(bargeEvents.filter(e=>e.event==="recognition"&&e.matched===true).length>=2,"Both utterances must be recognized");
+   assert.ok(bargeEvents.some(e=>e.event==="synthesis"&&e.samples>24000),"No synthesized response after interruption");
+   runs.push({name:"speech-interruption",interruption_ms:interruptMs,completed_turns:count("turn_completed")-completedBeforeBarge});
+   await page.screenshot({path:join(output,"real-voice-interruption.png"),fullPage:true});
+   await page.locator("#voice-stop").click();
+   await until(()=>page.locator("#voice-start").isEnabled(),10000,"Interrupted session did not stop");
+  }finally{
+   await page.evaluate(()=>window.__voiceTestInput.dispose()).catch(()=>{});
+  }
+  assert.equal(count("fixture_generation"),0,"Diagnostic invoked conversation provider");
+  assert.equal(count("fixture_persistence"),0,"Diagnostic accessed conversation storage");
+  await pause(2500);
+  // From the actual voice-first UI, validate the fixture provider, select
+  // conversation and run real speech through the production orchestrator.
+  await page.locator("#voice-setup").click();
+  assert.ok(await page.locator("#view-settings").isVisible());
+  page.once("dialog",dialog=>dialog.accept());
+  await page.locator("#probe").click();
+  await page.waitForFunction(()=>document.querySelector("#probe-status").textContent.startsWith("Validated"),{},{timeout:20000});
+  await page.locator('[data-work-view="voice"]').click();
+  await page.locator("#voice-mode").selectOption("conversation");
+  await page.locator("#voice-method").selectOption("supportive");
+  assert.ok(await page.locator("#voice-start").isDisabled());
+  await page.locator("#voice-consent").check();
+  assert.ok(await page.locator("#voice-start").isEnabled());
+  const conversationStart=events.length,conversationTurns=count("turn_completed"),conversationFailures=count("voice_failure");
+  const conversationReady=await startListening();
+  await until(async()=>{
+   assert.equal(count("voice_failure"),conversationFailures,"Conversation failed");
+   assert.notEqual(await page.locator("#voice-orb").getAttribute("data-state"),"error");
+   return count("turn_completed")>=conversationTurns+3;
+  },100000,"Three full chatbot turns did not complete");
+  const conversationEvents=events.slice(conversationStart);
+  assert.ok(conversationEvents.filter(e=>e.event==="fixture_generation").length>=3,"Conversation did not invoke the configured fixture provider");
+  assert.ok(conversationEvents.filter(e=>e.event==="fixture_safety").length>=3,"Conversation did not invoke safety assessment");
+  assert.ok(conversationEvents.filter(e=>e.event==="recognition"&&e.matched===true).length>=3,"Conversation did not recognize three utterances");
+  assert.ok(await page.locator("#voice-transcript").getByText(/red kite/i).count()>=3,"Real transcript/response not rendered");
+  await page.screenshot({path:join(output,"real-voice-conversation.png"),fullPage:true});
+  await page.locator("#voice-stop").click();
+  await until(()=>count("fixture_persistence")>=1,15000,"Conversation did not close its persistent session");
+  const persistence=events.filter(e=>e.event==="fixture_persistence").at(-1);
+  assert.ok(persistence.delivered_users>=3&&persistence.delivered_assistants>=3,"Delivered conversation not persisted");
+  runs.push({name:"full-conversation-offline-provider",ready_ms:conversationReady,completed_turns:count("turn_completed")-conversationTurns,persistence});
+  assert.deepEqual(errors,[]);
+  console.log("Voice timing metrics:",JSON.stringify({platform:process.platform,preload_ms:preloadMs,runs}));
   await context.close();
  }catch(e){
   if(page)await page.screenshot({path:join(output,"real-voice-failure.png"),fullPage:true}).catch(()=>{});
   console.error("Fixture failure:",e.message,"Worker:",workerLog,"Agent:",agentLog);
   throw e;
  }finally{
-  await writeFile(join(output,"real-voice-results.json"),JSON.stringify({runs,events,page_errors:errors},null,2));
+  await writeFile(join(output,"real-voice-results.json"),JSON.stringify({platform:process.platform,limits,preload_ms:preloadMs,runs,events,page_errors:errors},null,2));
   await browser?.close();
   await terminate(agent);await terminate(worker);
   await rm(state,{recursive:true,force:true});

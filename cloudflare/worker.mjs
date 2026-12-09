@@ -285,6 +285,15 @@ export class Control {
       return html(request,200,url.searchParams.get("login")==="failed"?LOGIN_FAILED(url.searchParams.get("reason")):LOGIN);
     }
     if(!session) return deny(request);
+    if(path==="/api/voice-cancel") {
+      if(request.method!=="POST")return method(request);
+      if(!sameOrigin(request,env))return deny(request);
+      let body;try{body=await smallJSON(request,1024);}catch{return json(request,400,{error:"Invalid voice cancellation."});}
+      const current=await this.session(request,Date.now());
+      if(!current||current!==session)return deny(request);
+      const [status,result]=this.voice.cancel(session,body,Date.now());
+      return json(request,status,result);
+    }
     if(path.startsWith("/api/voice/")) {
       if(request.method!=="GET"||!sameOrigin(request,env))return deny(request);
       return this.voice.open(request,path.slice("/api/voice/".length),"browser",session,now);

@@ -114,8 +114,12 @@ class BrowserVoiceFixture:
     active = False
 
     def prepare(self, ident, body):
-        assert body["mode"] == "test" and body["consent"] is True and body["auto_extract"] is False
-        return {"id": ident, "mode": "test", "max_seconds": 900}
+        assert body["mode"] in {"test", "conversation"} and body["consent"] is True
+        if body["mode"] == "conversation":
+            app.check_cloud(body, "/api/turn")
+        else:
+            assert body["auto_extract"] is False
+        return {"id": ident, "mode": body["mode"], "max_seconds": 900}
 
 client.voice = BrowserVoiceFixture()
 try:
