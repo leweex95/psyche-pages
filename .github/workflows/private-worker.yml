@@ -128,7 +128,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: d67df4b3d44f74b62160f8583e889554527732f9
+          ref: 7e98b71ca584c26f60b945cf649760d431bec558
           path: backend-fixture
           persist-credentials: false
       - name: Install local-only voice test tooling
