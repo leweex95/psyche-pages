@@ -92,8 +92,17 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#refresh").click();
     await page.locator("#pair-open").waitFor({state:"visible"});
     for(let i=0;i<20;i++){if(await page.locator("#pair-open").isEnabled())break;assert.equal(agent.exitCode,null,agentError);await new Promise(r=>setTimeout(r,150));await page.locator("#refresh").click();}
+    // Malformed input must fail locally without submitting anything or
+    // disclosing the key, then allow keyboard-only retry.
+    const beforeInvalidPair=trace.filter(r=>r[1]==="/api/workspace/submit").length;
+    await page.locator("#pair-key").fill("invalid-key");
+    await page.locator("#pair-key").press("Enter");
+    await page.waitForFunction(()=>document.querySelector("#work-message").classList.contains("error"));
+    assert.ok(await page.locator("#remote-workspace").isHidden());
+    assert.equal(await page.locator("#pair-key").inputValue(),"");
+    assert.equal(trace.filter(r=>r[1]==="/api/workspace/submit").length,beforeInvalidPair);
     await page.locator("#pair-key").fill(Buffer.from(Array.from({length:32},(_,i)=>i)).toString("base64url"));
-    await page.locator("#pair-open").click();
+    await page.locator("#pair-key").press("Enter");
     await page.locator("#remote-workspace").waitFor({state:"visible",timeout:20000});
     assert.ok(await page.locator("#view-voice").isVisible(),"Unlock should land directly in Voice");
     assert.ok(await page.locator("#voice-start").isDisabled(),"No microphone consent yet");
@@ -269,6 +278,17 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     assert.equal(await page.locator("#conversation-transcript").textContent(),"");
     assert.equal(await page.locator("#pair-key").inputValue(),"");
     assert.ok(await page.locator("#remote-workspace").isHidden());
+    for(const id of ["voice-transcript","conversation-transcript","history-transcript","memory-list","graph-detail","relationships","proposals","document-content","session-list","operation-config","key-config"]){
+     assert.equal(await page.locator("#"+id).textContent(),"","Sensitive DOM remained after lock: "+id);
+    }
+    assert.ok(await page.evaluate(()=>[...document.querySelectorAll("#remote-workspace input[type=checkbox]")].every(e=>!e.checked)),"Consent persisted after lock");
+    // Authenticated refresh must never restore the pairing key or private DOM.
+    await page.reload();
+    await page.locator("#pair-open").waitFor({state:"visible"});
+    assert.ok(await page.locator("#remote-workspace").isHidden());
+    assert.equal(await page.locator("#pair-key").inputValue(),"");
+    assert.equal(await page.locator("#conversation-transcript").textContent(),"");
+    assert.ok(await page.evaluate(()=>localStorage.length===0&&sessionStorage.length===0));
    }catch(e){throw Error("Workspace integration: "+e.message+" | "+agentError);}
    finally{agent.kill("SIGTERM");await Promise.race([new Promise(r=>agent.once("exit",r)),new Promise(r=>setTimeout(r,1000))]);}
    await page.screenshot({path:output+"/workspace-"+name+".png",fullPage:true});
