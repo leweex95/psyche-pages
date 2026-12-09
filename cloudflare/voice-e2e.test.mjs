@@ -277,7 +277,9 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   const idle=()=>page.waitForFunction(()=>document.querySelector("#remote-workspace").dataset.busy!=="true",{},{timeout:30000});
   const action=async id=>{await page.locator(id).click();await idle();assert.ok(!(await page.locator("#work-message").getAttribute("class")||"").split(" ").includes("error"),await page.locator("#work-message").textContent());};
   const beforeText=count("fixture_generation");
+  await pause(2500); // allow backend voice teardown before the first text mutation
   await nav("conversation");
+  await page.locator("#method").selectOption("supportive");
   await page.locator("#message").fill("Synthetic first text turn about a drawing.");
   assert.ok(await page.locator("#send").isDisabled(),"Text requires provider consent");
   await page.locator("#conversation-consent").check();
@@ -304,7 +306,7 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#essay-file").setInputFiles({name:"synthetic.txt",mimeType:"text/plain",buffer:Buffer.from(quotes.join(" "))});
   await page.waitForFunction(expected=>document.querySelector("#essay-text").value===expected,quotes.join(" "));
   await action("#essay-import");
-  await page.locator("#essay-result").getByText(/pending review/).waitFor();
+  assert.match(await page.locator("#essay-result").textContent(),/pending review/);
   const documentId=await page.locator("#document-select").inputValue();
   assert.ok(documentId,"Imported source not selected");
   await action("#document-view");
@@ -325,7 +327,7 @@ test("real speech through browser, Worker and backend: multiple turns and restar
    await card.waitFor();
    await card.locator("summary").click();
    await card.getByText(/imported_document:/).first().waitFor();
-   assert.match(await card.locator("details").textContent(),new RegExp(q.replaceAll(".","\\.")));
+   assert.ok((await card.locator("details").textContent()).includes(q),"Evidence does not contain the source quote");
    if(await card.getByRole("button",{name:"Approve",exact:true}).count()){
     await card.getByRole("button",{name:"Approve",exact:true}).click();
     await idle();
@@ -354,6 +356,16 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#relationships .memory-card").filter({hasText:"accepted"}).first().waitFor();
   assert.ok(await page.locator("#knowledge-graph line").count()>0,"Accepted relationship has no graph edge");
   await page.screenshot({path:join(output,"real-workspace-graph.png"),fullPage:true});
+  await nav("memory");await idle();
+  const corrected="I enjoy sketching landscapes on weekends.";
+  page.once("dialog",d=>d.accept(corrected));
+  await findMemory(quotes[0]).getByRole("button",{name:"Correct",exact:true}).click();
+  await idle();
+  await findMemory(corrected).waitFor();
+  page.once("dialog",d=>d.accept());
+  await findMemory(quotes[1]).getByRole("button",{name:"Forget",exact:true}).click();
+  await idle();
+  assert.equal(await findMemory(quotes[1]).count(),0,"Forgotten memory still appears as active");
   await nav("essay");await idle();
   await page.locator("#document-select").selectOption(documentId);
   page.once("dialog",d=>d.accept());
@@ -361,6 +373,7 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   assert.equal(await page.locator("#document-select option").count(),1,"Deleted source remains selectable");
   await nav("memory");await idle();
   assert.equal(await findMemory(quotes[0]).count(),0,"Deleted source memory remains active");
+  // User corrections may retain independent provenance; do not assume source deletion removes them.
   await action("#work-lock");
   assert.ok(await page.locator("#remote-workspace").isHidden());
   assert.equal(await page.locator("#conversation-transcript").textContent(),"");
