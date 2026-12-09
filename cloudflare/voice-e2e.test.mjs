@@ -366,10 +366,20 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await findMemory(quotes[0]).getByRole("button",{name:"Correct",exact:true}).click();
   await idle();
   await findMemory(corrected).waitFor();
-  page.once("dialog",d=>d.accept());
-  await findMemory(quotes[1]).getByRole("button",{name:"Forget",exact:true}).click();
-  await idle();
-  assert.equal(await findMemory(quotes[1]).count(),0,"Forgotten memory still appears as active");
+  const matching=cards.filter({has:page.getByText(quotes[1],{exact:true})});
+  const matchingIds=await matching.evaluateAll(nodes=>nodes.map(n=>n.dataset.memoryId));
+  assert.ok(matchingIds.length>=1&&matchingIds.every(Boolean),"Expected identifiable memory records");
+  assert.equal(new Set(matchingIds).size,matchingIds.length,"Rendered memory record IDs must be unique");
+  for(const id of matchingIds){
+   const record=cards.filter({has:page.locator("p")}).and(page.locator("[data-memory-id="+JSON.stringify(id)+"]"));
+   await record.waitFor();
+   page.once("dialog",d=>d.accept());
+   await record.getByRole("button",{name:"Forget",exact:true}).click();
+   await idle();
+   assert.ok(!(await page.locator("#work-message").getAttribute("class")||"").split(" ").includes("error"),await page.locator("#work-message").textContent());
+   assert.equal(await record.count(),0,"Forgotten record ID still appears as active");
+  }
+  assert.equal(await matching.count(),0,"Explicitly forgotten records still appear as active");
   await nav("essay");await idle();
   await page.locator("#document-select").selectOption(documentId);
   page.once("dialog",d=>d.accept());
