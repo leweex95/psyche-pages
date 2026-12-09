@@ -161,7 +161,21 @@ def synthetic_database(path):
                              delivered_assistants=sum(r["role"] == "assistant" and r["delivery_status"] == "delivered" for r in records))
             finally:
                 super().close()
-    return ObservedDatabase(ROOT / "isolated-conversation")
+    db = ObservedDatabase(ROOT / "isolated-conversation")
+    # Seed only this isolated acceptance database using production storage
+    # methods. These authored records test the timeline UI, not LLM formation.
+    if not db.list_longitudinal_items(include_inactive=True):
+        for index, content in enumerate(("I enjoy drawing landscapes.", "Drawing helps me relax.")):
+            sid = db.create_session("supportive", "text")
+            source_id = db.add_message(sid, "user", content)
+            assert db.upsert_longitudinal_item(
+                item_id=f"fixture-timeline-{index}", session_id=sid, category="disclosure",
+                content=content, epistemic_status="user_reported",
+                source_message_ids=[source_id], topic="Drawing",
+            )
+            db.end_session(sid)
+        emit("fixture_timeline_seeded", count=2)
+    return db
 
 
 
