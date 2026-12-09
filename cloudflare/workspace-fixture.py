@@ -83,10 +83,14 @@ async def turn(config, store, sid, message):
                            {"role": "assistant", "content": "Synthetic response."}])
 
 
-async def extract(config, store, doc):
+async def extract(config, store, doc, progress=None):
+    if progress is not None:
+        progress(0, 1)
     store.add_memory_with_provenance("Synthetic extracted memory.", "preference", doc[0],
                                      "imported_document", doc[2], "pending")
-    return {"added": 1, "chunks_failed": 0}
+    if progress is not None:
+        progress(1, 1)
+    return {"added": 1, "chunks_failed": 0, "chunks_total": 1, "chunks_completed": 1}
 
 
 async def connections(config, store, document_id, offset, limit, progress):
