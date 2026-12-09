@@ -327,6 +327,10 @@ test("real speech through browser, Worker and backend: multiple turns and restar
    await card.waitFor();
    await card.locator("summary").click();
    await card.getByText(/imported_document:/).first().waitFor();
+   await card.getByRole("button",{name:"View evidence",exact:true}).first().click();
+   await idle();
+   await card.locator(".source-excerpt").first().waitFor({state:"visible"});
+   assert.ok((await card.locator(".source-excerpt").first().textContent()).includes(q),"Inspected evidence does not contain the exact source quote");
    assert.ok((await card.locator("details").textContent()).includes(q),"Evidence does not contain the source quote");
    if(await card.getByRole("button",{name:"Approve",exact:true}).count()){
     await card.getByRole("button",{name:"Approve",exact:true}).click();
