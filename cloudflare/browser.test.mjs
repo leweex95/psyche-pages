@@ -112,6 +112,13 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#voice-consent").check();
     assert.ok(await page.locator("#voice-start").isEnabled());
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Voice layout overflows viewport");
+    assert.ok(await page.evaluate(()=>{
+     const nav=document.querySelector(".work-nav"),orb=document.querySelector("#voice-orb");
+     orb.scrollIntoView({block:"start"});
+     const a=nav.getBoundingClientRect(),b=orb.getBoundingClientRect();
+     return a.bottom<=b.top||a.top>=b.bottom||a.right<=b.left||a.left>=b.right;
+    }),"Navigation overlaps voice orb after scrolling");
+    await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:output+"/voice-"+name+".png",fullPage:true});
 
     // Permission denial and a stopped permission prompt must release controls.
