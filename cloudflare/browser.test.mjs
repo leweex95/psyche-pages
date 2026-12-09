@@ -9,7 +9,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFile,spawn} from "node:child_process";
 import {promisify} from "node:util";
-import {chromium} from "playwright";
+import {chromium,firefox,webkit} from "playwright";
 import {fixture,origin,authCookie} from "./fixture.mjs";
 
 test("login, private shell, round trip, sign out, desktop/mobile screenshots",async()=>{
@@ -54,7 +54,11 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
  const pythonStep=async()=>JSON.parse((await promisify(execFile)("python3",["bridge-fixture.py",url],{timeout:10000})).stdout).acknowledged;
  const python=process.env.PSYCHE_FIXTURE_PYTHON||"python3";
  const output=process.env.PSYCHE_SCREENSHOTS||"/tmp/psyche-screenshots";await mkdir(output,{recursive:true});
- const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:["--no-sandbox","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
+ const engine=process.env.PSYCHE_BROWSER_ENGINE||"chromium";
+ assert.ok(["chromium","firefox","webkit"].includes(engine),"Unknown browser engine");
+ const mediaAcceptance=engine==="chromium";
+ const browser=await ({chromium,firefox,webkit})[engine].launch(mediaAcceptance?{executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:["--no-sandbox","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]}:{});
+ console.log("Browser acceptance:",engine,browser.version(),mediaAcceptance?"including synthetic media":"text, private workspace and voice controls only");
  try{
   for(const [name,width,height] of [["desktop",1365,900],["mobile",390,844]]){
    const context=await browser.newContext({viewport:{width,height},ignoreHTTPSErrors:true});
@@ -121,6 +125,7 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:output+"/voice-"+name+".png",fullPage:true});
 
+    if(mediaAcceptance){
     // Permission denial and a stopped permission prompt must release controls.
     await page.evaluate(()=>{
      const m=navigator.mediaDevices;window.__fixtureOriginalMic=m.getUserMedia.bind(m);
@@ -217,6 +222,14 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#voice-text").click();
     assert.ok(await page.locator("#view-conversation").isVisible());
     voicePeer=null;
+    }else{
+     // No emulated microphone claim on Firefox or WebKit. Exercise the same
+     // actual navigation, consent reset, text and workspace operations.
+     await page.locator("#voice-mode").selectOption("conversation");
+     assert.ok(await page.locator("#voice-start").isDisabled(),"Mode change must clear consent");
+     await page.locator("#voice-text").click();
+     assert.ok(await page.locator("#view-conversation").isVisible());
+    }
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
     await page.locator("#send").click();
