@@ -23,7 +23,7 @@ async function terminate(proc){
  await Promise.race([new Promise(r=>proc.once("exit",r)),pause(3000)]);
  if(proc.exitCode===null)proc.kill("SIGKILL");
 }
-test("real speech through browser, Worker and backend: multiple turns and restart",{timeout:540000},async()=>{
+test("real speech through browser, Worker and backend: multiple turns and restart",{timeout:780000},async()=>{
  const state=await mkdtemp(join(tmpdir(),"psyche-real-voice-"));
  const output=resolve(process.env.PSYCHE_VOICE_ARTIFACTS||join(state,"artifacts"));
  const modelRoot=resolve(process.env.PSYCHE_VOICE_MODEL_ROOT);
@@ -269,6 +269,104 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   const persistence=events.filter(e=>e.event==="fixture_persistence").at(-1);
   assert.ok(persistence.delivered_users>=3&&persistence.delivered_assistants>=3,"Delivered conversation not persisted");
   runs.push({name:"full-conversation-offline-provider",ready_ms:conversationReady,completed_turns:count("turn_completed")-conversationTurns,persistence});
+  // Continue in the actual workerd/SQLite/Python stack, never FakeDB.
+  // Synthetic provider outputs exercise real dispatch, orchestration, source
+  // validation, durable extraction, proposals, review and persistence.
+  await page.setViewportSize({width:1365,height:900});
+  const nav=async name=>{await page.locator('[data-work-view="'+name+'"]').click();await page.locator("#view-"+name).waitFor({state:"visible"});};
+  const idle=()=>page.waitForFunction(()=>document.querySelector("#remote-workspace").dataset.busy!=="true",{},{timeout:30000});
+  const action=async id=>{await page.locator(id).click();await idle();assert.ok(!(await page.locator("#work-message").getAttribute("class")||"").split(" ").includes("error"),await page.locator("#work-message").textContent());};
+  const beforeText=count("fixture_generation");
+  await nav("conversation");
+  await page.locator("#message").fill("Synthetic first text turn about a drawing.");
+  assert.ok(await page.locator("#send").isDisabled(),"Text requires provider consent");
+  await page.locator("#conversation-consent").check();
+  await action("#send");
+  await page.locator("#conversation-transcript").getByText("Synthetic first text turn about a drawing.",{exact:true}).waitFor();
+  await page.locator("#conversation-transcript").getByText(/red kite/i).first().waitFor();
+  await nav("history");
+  await idle();
+  await page.locator("#session-list .memory-card").filter({hasText:"text"}).getByRole("button",{name:"Inspect"}).first().click();
+  await idle();
+  await page.locator("#history-transcript").getByText("Synthetic first text turn about a drawing.",{exact:true}).waitFor();
+  await action("#history-resume");
+  await page.locator("#conversation-consent").check();
+  await page.locator("#message").fill("Synthetic second text turn after resuming.");
+  await action("#send");
+  await page.locator("#conversation-transcript").getByText("Synthetic second text turn after resuming.",{exact:true}).waitFor();
+  assert.ok(await page.locator("#conversation-transcript").getByText("Synthetic first text turn about a drawing.",{exact:true}).isVisible());
+  assert.equal(count("fixture_generation")-beforeText,2,"Exactly two text generation requests expected");
+  await page.screenshot({path:join(output,"real-workspace-text.png"),fullPage:true});
+  await action("#end-session");
+  await page.setViewportSize({width:390,height:844});
+  await nav("essay");
+  const quotes=["I enjoy sketching landscapes after work.","Drawing landscapes helps me relax after work."];
+  await page.locator("#essay-file").setInputFiles({name:"synthetic.txt",mimeType:"text/plain",buffer:Buffer.from(quotes.join(" "))});
+  await page.waitForFunction(expected=>document.querySelector("#essay-text").value===expected,quotes.join(" "));
+  await action("#essay-import");
+  await page.locator("#essay-result").getByText(/pending review/).waitFor();
+  const documentId=await page.locator("#document-select").inputValue();
+  assert.ok(documentId,"Imported source not selected");
+  await action("#document-view");
+  assert.equal(await page.locator("#document-content").textContent(),quotes.join(" "));
+  assert.ok(await page.locator("#extract").isDisabled(),"Semantic extraction requires consent");
+  await page.locator("#extract-consent").check();
+  await action("#extract");
+  assert.match(await page.locator("#extraction-result").textContent(),/completed/);
+  assert.ok(count("fixture_extraction")>=1,"Production durable extractor did not call fixture model");
+  await action("#extraction-status");
+  assert.match(await page.locator("#extraction-result").textContent(),/completed/);
+  await page.screenshot({path:join(output,"real-workspace-extraction.png"),fullPage:true});
+  await nav("memory");await idle();
+  const cards=page.locator("#memory-list .memory-card");
+  const findMemory=q=>cards.filter({has:page.getByText(q,{exact:true})}).first();
+  for(const q of quotes){
+   const card=findMemory(q);
+   await card.waitFor();
+   await card.locator("summary").click();
+   await card.getByText(/imported_document:/).first().waitFor();
+   assert.match(await card.locator("details").textContent(),new RegExp(q.replaceAll(".","\\.")));
+   if(await card.getByRole("button",{name:"Approve",exact:true}).count()){
+    await card.getByRole("button",{name:"Approve",exact:true}).click();
+    await idle();
+   }
+   assert.match(await findMemory(q).locator(".tag").textContent(),/approved/);
+  }
+  await page.locator("#memory-filter").selectOption("approved");
+  await page.locator("#memory-search").fill("sketching");
+  assert.ok(await findMemory(quotes[0]).isVisible());
+  await page.locator("#memory-search").fill("");
+  await page.locator("#memory-filter").selectOption("");
+  await page.screenshot({path:join(output,"real-workspace-memory.png"),fullPage:true});
+  await nav("essay");await idle();
+  await page.locator("#document-select").selectOption(documentId);
+  await page.locator("#extract-consent").check();
+  await action("#connections");
+  assert.match(await page.locator("#extraction-result").textContent(),/completed/);
+  assert.ok(count("fixture_consolidation")>=1,"Production consolidator did not call fixture model");
+  await nav("graph");await idle();
+  await page.locator("#knowledge-graph circle").first().waitFor();
+  const proposal=page.locator("#proposals .memory-card").filter({hasText:"Synthetic shared drawing theme."}).first();
+  await proposal.getByRole("button",{name:"Accept connection"}).waitFor();
+  page.once("dialog",d=>d.accept());
+  await proposal.getByRole("button",{name:"Accept connection"}).click();
+  await idle();
+  await page.locator("#relationships .memory-card").filter({hasText:"accepted"}).first().waitFor();
+  assert.ok(await page.locator("#knowledge-graph line").count()>0,"Accepted relationship has no graph edge");
+  await page.screenshot({path:join(output,"real-workspace-graph.png"),fullPage:true});
+  await nav("essay");await idle();
+  await page.locator("#document-select").selectOption(documentId);
+  page.once("dialog",d=>d.accept());
+  await action("#document-delete");
+  assert.equal(await page.locator("#document-select option").count(),1,"Deleted source remains selectable");
+  await nav("memory");await idle();
+  assert.equal(await findMemory(quotes[0]).count(),0,"Deleted source memory remains active");
+  await action("#work-lock");
+  assert.ok(await page.locator("#remote-workspace").isHidden());
+  assert.equal(await page.locator("#conversation-transcript").textContent(),"");
+  assert.equal(await page.locator("#pair-key").inputValue(),"");
+  assert.ok(await page.evaluate(()=>localStorage.length===0&&sessionStorage.length===0));
+  runs.push({name:"full-workspace-offline-provider",text_turns:2,extraction_calls:count("fixture_extraction"),consolidation_calls:count("fixture_consolidation")});
   assert.deepEqual(errors,[]);
   console.log("Voice timing metrics:",JSON.stringify({platform:process.platform,preload_ms:preloadMs,runs}));
   await context.close();
