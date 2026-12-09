@@ -67,7 +67,38 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  speech-fixture:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Generate independent common SAPI speech fixture
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Speech
+          $dir = Join-Path $env:RUNNER_TEMP 'psyche-voice-fixture'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          try {
+              $synth.Rate = -2
+              $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(
+                  22050,
+                  [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,
+                  [System.Speech.AudioFormat.AudioChannel]::Mono)
+              $synth.SetOutputToWaveFile((Join-Path $dir 'phrase.wav'), $format)
+              $synth.Speak('Seven red kites fly over the park.')
+          } finally {
+              $synth.Dispose()
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: common-voice-input
+          path: ${{ runner.temp }}/psyche-voice-fixture/phrase.wav
+          retention-days: 7
+          if-no-files-found: error
+
   real-voice:
+    needs: speech-fixture
     strategy:
       fail-fast: false
       matrix:
@@ -106,13 +137,13 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
         run: |
           npm install --no-save --package-lock=false wrangler@4.171.0 playwright@1.58.2 ws@8.18.3
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq espeak-ng
-          fi
           python -m venv ../.voice-venv
           '${{ matrix.python }}' -m pip install -e '../backend-fixture[voice]'
-      - name: Provision real local Whisper and Piper weights and generated speech
+      - uses: actions/download-artifact@v4
+        with:
+          name: common-voice-input
+          path: ${{ runner.temp }}/psyche-voice-fixture
+      - name: Provision real local Whisper and Piper weights and common speech
         env:
           HF_HUB_DISABLE_TELEMETRY: '1'
         run: |
