@@ -12,7 +12,8 @@ root.mkdir(parents=True, exist_ok=True)
 LocalWhisperTranscriber("base", root / "models" / "faster-whisper").prepare()
 LocalPiperSynthesizer("en_US-lessac-medium", root / "models" / "piper").prepare()
 speech = root / "phrase.wav"
-phrase = "A red kite is above the small park. The number is seven."
+# One continuous utterance: sentence pauses in SAPI can create separate VAD turns.
+phrase = "Seven red kites fly over the park."
 if sys.platform == "win32":
     # Independent Windows SAPI source, not the Piper model under test.
     script = """
