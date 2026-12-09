@@ -1,0 +1,63 @@
+name: Private workspace browser compatibility
+on:
+  pull_request:
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/browser-compat.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'cloudflare/**'
+      - '.github/workflows/browser-compat.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [firefox, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: leweex95/psyche
+          ref: 43b182f14dbc9669e8ab636d0a3c5f7f7d4fd3c6
+          path: backend-fixture
+          sparse-checkout: |
+            src
+            tests/unit/test_web.py
+            pyproject.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - run: |
+          npm install --no-save --package-lock=false playwright@1.58.2 ws@8.18.3
+          npx --no-install playwright install --with-deps ${{ matrix.engine }}
+          python -m venv ../.fixture-venv
+          ../.fixture-venv/bin/python -m pip install -e ../backend-fixture pytest
+      - name: Private workspace compatibility on desktop and narrow viewport
+        env:
+          PSYCHE_FIXTURE_PYTHON: ../.fixture-venv/bin/python
+          PSYCHE_BROWSER_ENGINE: ${{ matrix.engine }}
+          PSYCHE_SCREENSHOTS: /tmp/psyche-browser-compat
+        run: node --test browser.test.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: compatibility-${{ matrix.engine }}
+          path: /tmp/psyche-browser-compat/
+          retention-days: 7
+          if-no-files-found: ignore
