@@ -288,7 +288,7 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#conversation-transcript").getByText(/red kite/i).first().waitFor();
   await nav("history");
   await idle();
-  await page.locator("#session-list .memory-card").filter({hasText:"text"}).getByRole("button",{name:"Inspect"}).first().click();
+  await page.locator("#session-list .memory-card").filter({has:page.locator("h3",{hasText:/ · text$/})}).filter({has:page.locator("p",{hasText:/ · active$/})}).getByRole("button",{name:"Inspect"}).first().click();
   await idle();
   await page.locator("#history-transcript").getByText("Synthetic first text turn about a drawing.",{exact:true}).waitFor();
   await action("#history-resume");
@@ -388,7 +388,27 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await nav("memory");await idle();
   assert.equal(await findMemory(quotes[0]).count(),0,"Deleted source memory remains active");
   // User corrections may retain independent provenance; do not assume source deletion removes them.
+  await page.setViewportSize({width:390,height:844});
+  await pause(2500);
+  await page.locator('[data-work-view="timeline"]').click();
+  await page.locator("#timeline-items").getByText("I enjoy drawing landscapes.",{exact:true}).waitFor({timeout:30000});
+  assert.equal(await page.locator("#timeline-items .memory-card").count(),2);
+  assert.match(await page.locator("#timeline-themes").textContent(),/2 distinct session\(s\) · 2 recorded item\(s\)/);
+  assert.ok(await page.locator("#timeline-prev").isDisabled());
+  assert.ok(await page.locator("#timeline-next").isDisabled());
+  const card=page.locator("#timeline-items .memory-card").filter({hasText:"I enjoy drawing landscapes."});
+  await card.locator("summary").click();
+  await card.getByRole("button",{name:"Inspect source"}).click();
+  await card.locator(".timeline-source").waitFor({state:"visible"});
+  assert.equal(await card.locator(".timeline-source").textContent(),"I enjoy drawing landscapes.");
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Timeline overflows mobile layout");
+  await page.screenshot({path:join(output,"real-timeline-mobile.png"),fullPage:true});
+  await page.setViewportSize({width:1365,height:900});
+  await page.screenshot({path:join(output,"real-timeline-desktop.png"),fullPage:true});
   await action("#work-lock");
+  assert.equal(await page.locator("#timeline-items").textContent(),"");
+  assert.equal(await page.locator("#timeline-themes").textContent(),"");
+  runs.push({name:"recorded-timeline",items:2,distinct_sessions:2,source_inspected:true});
   assert.ok(await page.locator("#remote-workspace").isHidden());
   assert.equal(await page.locator("#conversation-transcript").textContent(),"");
   assert.equal(await page.locator("#pair-key").inputValue(),"");
