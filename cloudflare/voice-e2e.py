@@ -18,6 +18,8 @@ from psyche.remote_voice import RemoteVoice, VoiceCipher, SpeechModelCache, loca
 from psyche.remote_workspace import RemoteApplication
 from psyche.llm.base import ProviderCapabilities
 from psyche.safety import SafetyAssessment
+from psyche.memory.extractor import ExtractionResult
+from psyche.memory.consolidation import ConsolidationBatchResult
 from psyche.llm import cloud
 from psyche.storage import database as storage
 from websockets.asyncio.client import connect
@@ -105,6 +107,9 @@ class LoopbackSocket:
         return await self.context.__aexit__(*args)
 
 
+FIXTURE_QUOTES = ("I enjoy sketching landscapes after work.", "Drawing landscapes helps me relax after work.")
+
+
 class SyntheticConversationProvider:
     # Production orchestrator, safety routing and turn lifecycle still run.
     # This provider is deliberately offline and must never be used in production.
@@ -119,9 +124,35 @@ class SyntheticConversationProvider:
         yield await self.generate(messages, temperature, max_output_tokens)
 
     async def generate_structured(self, messages, response_model):
-        assert response_model is SafetyAssessment, "Unexpected structured fixture request"
-        emit("fixture_safety")
-        return SafetyAssessment(classification="ordinary_distress", evidence=[], uncertainty=0.1)
+        if response_model is SafetyAssessment:
+            emit("fixture_safety")
+            return SafetyAssessment(classification="ordinary_distress", evidence=[], uncertainty=0.1)
+        if response_model is ExtractionResult:
+            text = "\n".join(m.content for m in messages)
+            quotes = [q for q in FIXTURE_QUOTES if q in text]
+            assert quotes, "Extraction input missing synthetic evidence"
+            emit("fixture_extraction", items=len(quotes))
+            return ExtractionResult.model_validate({"items": [
+                {"statement": q, "evidence_quote": q, "category": "preference" if i == 0 else "coping_strategy",
+                 "claimant": "user", "epistemic_status": "user_reported", "source_stance": "asserted",
+                 "extraction_certainty": "clear", "recurrence": "recurring", "importance": 3,
+                 "uncertainty": False} for i, q in enumerate(quotes)
+            ]})
+        if response_model is ConsolidationBatchResult:
+            payload = json.loads(messages[-1].content.split("\n", 1)[1])
+            candidate = payload["candidate"]
+            emit("fixture_consolidation", candidates=len(payload["existing"]))
+            return ConsolidationBatchResult.model_validate({"items": [
+                {"candidate_id": candidate["candidate_id"], "existing_memory_id": m["existing_memory_id"],
+                 "classification": "RELATED", "rationale": "Synthetic shared drawing theme.",
+                 "evidence_refs": list(set(candidate["source_ids"] + m["source_ids"])),
+                 "proposed_relation_type": "RELATED_TO"}
+                for m in payload["existing"] if m["statement"] in FIXTURE_QUOTES and candidate["statement"] in FIXTURE_QUOTES
+            ]})
+        raise AssertionError("Unexpected structured fixture request: " + response_model.__name__)
+
+    def for_operation(self, _operation):
+        return self
 
     async def aclose(self):
         pass
@@ -180,6 +211,8 @@ def synthetic_database(path):
 
 
 config = Config(data_dir=ROOT)
+# No model downloads or embedding-provider access during this fixture.
+config.retrieval.semantic_enabled = False
 config.voice.stt_model = "base"
 config.voice.tts_voice = "en_US-lessac-medium"
 cache = SpeechModelCache()

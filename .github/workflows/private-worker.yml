@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: 43b182f14dbc9669e8ab636d0a3c5f7f7d4fd3c6
+          ref: 3ae6a2eda03c962733610d15536156a819fdd905
           path: backend-fixture
           sparse-checkout: |
             src
@@ -128,7 +128,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: 7e98b71ca584c26f60b945cf649760d431bec558
+          ref: 3ae6a2eda03c962733610d15536156a819fdd905
           path: backend-fixture
           persist-credentials: false
       - name: Install local-only voice test tooling
