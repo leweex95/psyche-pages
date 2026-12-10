@@ -288,7 +288,7 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#conversation-transcript").getByText(/red kite/i).first().waitFor();
   await nav("history");
   await idle();
-  await page.locator("#session-list .memory-card").filter({hasText:"text"}).filter({hasText:/ · active$/}).getByRole("button",{name:"Inspect"}).first().click();
+  await page.locator("#session-list .memory-card").filter({has:page.locator("h3",{hasText:/ · text$/})}).filter({has:page.locator("p",{hasText:/ · active$/})}).getByRole("button",{name:"Inspect"}).first().click();
   await idle();
   await page.locator("#history-transcript").getByText("Synthetic first text turn about a drawing.",{exact:true}).waitFor();
   await action("#history-resume");
