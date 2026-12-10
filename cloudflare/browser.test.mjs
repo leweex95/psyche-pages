@@ -9,7 +9,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {execFile,spawn} from "node:child_process";
 import {promisify} from "node:util";
-import {chromium} from "playwright";
+import {chromium,firefox,webkit} from "playwright";
 import {fixture,origin,authCookie} from "./fixture.mjs";
 
 test("login, private shell, round trip, sign out, desktop/mobile screenshots",async()=>{
@@ -54,7 +54,11 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
  const pythonStep=async()=>JSON.parse((await promisify(execFile)("python3",["bridge-fixture.py",url],{timeout:10000})).stdout).acknowledged;
  const python=process.env.PSYCHE_FIXTURE_PYTHON||"python3";
  const output=process.env.PSYCHE_SCREENSHOTS||"/tmp/psyche-screenshots";await mkdir(output,{recursive:true});
- const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:["--no-sandbox","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
+ const engine=process.env.PSYCHE_BROWSER_ENGINE||"chromium";
+ assert.ok(["chromium","firefox","webkit"].includes(engine),"Unknown browser engine");
+ const mediaAcceptance=engine==="chromium";
+ const browser=await ({chromium,firefox,webkit})[engine].launch(mediaAcceptance?{executablePath:process.env.CHROME_PATH||"/usr/bin/google-chrome",args:["--no-sandbox","--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]}:{});
+ console.log("Browser acceptance:",engine,browser.version(),mediaAcceptance?"including synthetic media":"text, private workspace and voice controls only");
  try{
   for(const [name,width,height] of [["desktop",1365,900],["mobile",390,844]]){
    const context=await browser.newContext({viewport:{width,height},ignoreHTTPSErrors:true});
@@ -88,8 +92,17 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#refresh").click();
     await page.locator("#pair-open").waitFor({state:"visible"});
     for(let i=0;i<20;i++){if(await page.locator("#pair-open").isEnabled())break;assert.equal(agent.exitCode,null,agentError);await new Promise(r=>setTimeout(r,150));await page.locator("#refresh").click();}
+    // Malformed input must fail locally without submitting anything or
+    // disclosing the key, then allow keyboard-only retry.
+    const beforeInvalidPair=trace.filter(r=>r[1]==="/api/workspace/submit").length;
+    await page.locator("#pair-key").fill("invalid-key");
+    await page.locator("#pair-key").press("Enter");
+    await page.waitForFunction(()=>document.querySelector("#work-message").classList.contains("error"));
+    assert.ok(await page.locator("#remote-workspace").isHidden());
+    assert.equal(await page.locator("#pair-key").inputValue(),"");
+    assert.equal(trace.filter(r=>r[1]==="/api/workspace/submit").length,beforeInvalidPair);
     await page.locator("#pair-key").fill(Buffer.from(Array.from({length:32},(_,i)=>i)).toString("base64url"));
-    await page.locator("#pair-open").click();
+    await page.locator("#pair-key").press("Enter");
     await page.locator("#remote-workspace").waitFor({state:"visible",timeout:20000});
     assert.ok(await page.locator("#view-voice").isVisible(),"Unlock should land directly in Voice");
     assert.ok(await page.locator("#voice-start").isDisabled(),"No microphone consent yet");
@@ -121,6 +134,7 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.evaluate(()=>window.scrollTo(0,0));
     await page.screenshot({path:output+"/voice-"+name+".png",fullPage:true});
 
+    if(mediaAcceptance){
     // Permission denial and a stopped permission prompt must release controls.
     await page.evaluate(()=>{
      const m=navigator.mediaDevices;window.__fixtureOriginalMic=m.getUserMedia.bind(m);
@@ -217,6 +231,14 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#voice-text").click();
     assert.ok(await page.locator("#view-conversation").isVisible());
     voicePeer=null;
+    }else{
+     // No emulated microphone claim on Firefox or WebKit. Exercise the same
+     // actual navigation, consent reset, text and workspace operations.
+     await page.locator("#voice-mode").selectOption("conversation");
+     assert.ok(await page.locator("#voice-start").isDisabled(),"Mode change must clear consent");
+     await page.locator("#voice-text").click();
+     assert.ok(await page.locator("#view-conversation").isVisible());
+    }
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
     await page.locator("#send").click();
@@ -256,6 +278,17 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     assert.equal(await page.locator("#conversation-transcript").textContent(),"");
     assert.equal(await page.locator("#pair-key").inputValue(),"");
     assert.ok(await page.locator("#remote-workspace").isHidden());
+    for(const id of ["voice-transcript","conversation-transcript","history-transcript","memory-list","graph-detail","relationships","proposals","document-content","session-list","operation-config","key-config"]){
+     assert.equal(await page.locator("#"+id).textContent(),"","Sensitive DOM remained after lock: "+id);
+    }
+    assert.ok(await page.evaluate(()=>[...document.querySelectorAll("#remote-workspace input[type=checkbox]")].every(e=>!e.checked)),"Consent persisted after lock");
+    // Authenticated refresh must never restore the pairing key or private DOM.
+    await page.reload();
+    await page.locator("#pair-open").waitFor({state:"visible"});
+    assert.ok(await page.locator("#remote-workspace").isHidden());
+    assert.equal(await page.locator("#pair-key").inputValue(),"");
+    assert.equal(await page.locator("#conversation-transcript").textContent(),"");
+    assert.ok(await page.evaluate(()=>localStorage.length===0&&sessionStorage.length===0));
    }catch(e){throw Error("Workspace integration: "+e.message+" | "+agentError);}
    finally{agent.kill("SIGTERM");await Promise.race([new Promise(r=>agent.once("exit",r)),new Promise(r=>setTimeout(r,1000))]);}
    await page.screenshot({path:output+"/workspace-"+name+".png",fullPage:true});
