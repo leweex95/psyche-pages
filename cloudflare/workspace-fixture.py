@@ -105,6 +105,9 @@ async def connections(config, store, document_id, offset, limit, progress):
 web.extract_document = extract
 web.suggest_document_connections = connections
 base = Config()
+# Exercise a host with automatic extraction enabled: the browser must still
+# obtain explicit consent instead of prechecking the extraction control.
+base.extraction.async_enabled = True
 app = RemoteApplication(path=Path("synthetic-vault"), read=read, write=write,
                         base_config=lambda: base.model_copy(deep=True),
                         database=lambda path: db, probe=probe)

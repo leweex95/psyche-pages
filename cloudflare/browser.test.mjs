@@ -124,6 +124,18 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     assert.ok(await page.locator("#voice-start").isDisabled());
     await page.locator("#voice-consent").check();
     assert.ok(await page.locator("#voice-start").isEnabled());
+    // Changing or refreshing provider settings must revoke both text and
+    // microphone/extraction grants even in the same unlocked browser tab.
+    await page.locator('[data-work-view="settings"]').click();
+    await page.locator("#settings-refresh").click();
+    await page.waitForFunction(()=>document.querySelector("#remote-workspace").dataset.busy!=="true");
+    for(const id of ["voice-consent","voice-extract","conversation-consent","extract-consent","auto-extract"]){
+     assert.ok(!await page.locator("#"+id).isChecked(),"Processing consent survived provider refresh: "+id);
+    }
+    await page.locator('[data-work-view="voice"]').click();
+    assert.ok(await page.locator("#voice-start").isDisabled());
+    await page.locator("#voice-consent").check();
+    assert.ok(await page.locator("#voice-start").isEnabled());
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Voice layout overflows viewport");
     assert.ok(await page.evaluate(()=>{
      const nav=document.querySelector(".work-nav"),orb=document.querySelector("#voice-orb");
@@ -241,6 +253,13 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     }
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
+    assert.ok(!await page.locator("#auto-extract").isChecked(),"Extraction was preauthorized");
+    assert.ok(await page.locator("#send").isDisabled(),"Local mandatory extraction lacks explicit consent");
+    await page.locator("#auto-extract").check();
+    assert.ok(await page.locator("#send").isEnabled());
+    await page.locator("#auto-extract").uncheck();
+    assert.ok(await page.locator("#send").isDisabled(),"Revoked extraction consent must block send");
+    await page.locator("#auto-extract").check();
     await page.locator("#send").click();
     await page.locator("#conversation-transcript").getByText("Synthetic response.",{exact:true}).waitFor({timeout:30000});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Conversation layout overflows viewport");
