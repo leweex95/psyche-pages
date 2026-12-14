@@ -243,6 +243,10 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#voice-setup").click();
   assert.ok(await page.locator("#view-settings").isVisible());
   page.once("dialog",dialog=>dialog.accept());
+  assert.ok(await page.locator("#probe").isDisabled(),"Paid validation must require budget");
+  await page.locator("#pilot-limit").fill("0.05");
+  await page.locator("#pilot-save").click();
+  await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.050000"));
   await page.locator("#probe").click();
   await page.waitForFunction(()=>document.querySelector("#probe-status").textContent.startsWith("Validated"),{},{timeout:20000});
   await page.locator('[data-work-view="voice"]').click();
