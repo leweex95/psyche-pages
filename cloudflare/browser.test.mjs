@@ -115,6 +115,11 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#key-deepseek").waitFor();
     await page.waitForFunction(()=>document.querySelector("#key-deepseek").placeholder.startsWith("Configured"));
     assert.ok(await page.locator("#probe").isDisabled(),"Paid probe must be blocked before budget authorization");
+    await page.locator("#pilot-limit").fill("0.005");
+    await page.locator("#pilot-save").click();
+    await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.005000"));
+    assert.ok(await page.locator("#probe").isDisabled(),"Insufficient full validation quote must block paid probe");
+    assert.ok((await page.locator("#pilot-status").textContent()).includes("Estimated validation reservation"));
     await page.locator("#pilot-limit").fill("0.05");
     await page.locator("#pilot-save").click();
     await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.050000"));
