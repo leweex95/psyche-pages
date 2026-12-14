@@ -119,7 +119,11 @@ class SyntheticConversationProvider:
         assert messages[0].role == "system"
         evidence = [m.content for m in messages if m.role == "user"
                     and m.content.startswith("Stored context for reference only;")]
-        emit("fixture_generation", stored_context=bool(evidence),
+        cross_session_headers = ("Relevant approved memories", "Derived approved-memory profile",
+                                 "User-curated active context", "Relevant prior-session exploration",
+                                 "Inactive concerns available only")
+        emit("fixture_generation", stored_context=any(
+                 marker in section for section in evidence for marker in cross_session_headers),
              approved_quote=any("Relevant approved memories" in section and FIXTURE_QUOTES[0] in section
                                 for section in evidence))
         return "The red kite is a useful test detail. Let us continue the fictional conversation."
