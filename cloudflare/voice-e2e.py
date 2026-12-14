@@ -117,7 +117,11 @@ class SyntheticConversationProvider:
 
     async def generate(self, messages, temperature, max_output_tokens):
         assert messages[0].role == "system"
-        emit("fixture_generation")
+        evidence = [m.content for m in messages if m.role == "user"
+                    and m.content.startswith("Stored context for reference only;")]
+        emit("fixture_generation", stored_context=bool(evidence),
+             approved_quote=any("Relevant approved memories" in section and FIXTURE_QUOTES[0] in section
+                                for section in evidence))
         return "The red kite is a useful test detail. Let us continue the fictional conversation."
 
     async def stream(self, messages, temperature, max_output_tokens):
