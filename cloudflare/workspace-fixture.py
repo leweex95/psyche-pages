@@ -5,6 +5,7 @@ from pathlib import Path
 import ssl
 import sys
 import time
+import tempfile
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPSHandler
 
@@ -108,7 +109,8 @@ base = Config()
 # Exercise a host with automatic extraction enabled: the browser must still
 # obtain explicit consent instead of prechecking the extraction control.
 base.extraction.async_enabled = True
-app = RemoteApplication(path=Path("synthetic-vault"), read=read, write=write,
+budget_directory = tempfile.TemporaryDirectory(prefix="psyche-browser-budget-")
+app = RemoteApplication(path=Path(budget_directory.name) / "synthetic-vault", read=read, write=write,
                         base_config=lambda: base.model_copy(deep=True),
                         database=lambda path: db, probe=probe)
 app.app.turn = turn
@@ -138,3 +140,4 @@ except KeyboardInterrupt:
 finally:
     client.executor.shutdown(wait=True)
     app.close()
+    budget_directory.cleanup()

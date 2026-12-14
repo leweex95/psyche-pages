@@ -247,6 +247,7 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#pilot-limit").fill("0.05");
   await page.locator("#pilot-save").click();
   await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.050000"));
+  page.once("dialog",dialog=>dialog.accept());
   await page.locator("#probe").click();
   await page.waitForFunction(()=>document.querySelector("#probe-status").textContent.startsWith("Validated"),{},{timeout:20000});
   await page.locator('[data-work-view="voice"]').click();
