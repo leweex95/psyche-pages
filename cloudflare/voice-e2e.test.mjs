@@ -344,6 +344,27 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#memory-search").fill("");
   await page.locator("#memory-filter").selectOption("");
   await page.screenshot({path:join(output,"real-workspace-memory.png"),fullPage:true});
+  // Real isolated database + production context assembler + observed offline
+  // provider input. Only boolean evidence is emitted; no prompt contents.
+  await nav("conversation");await idle();
+  await action("#new-session");
+  await page.locator("#conversation-consent").check();
+  assert.ok(!await page.locator("#conversation-stored-context").isChecked());
+  const consentStart=events.length;
+  await page.locator("#message").fill("What about sketching landscapes?");
+  await action("#send");
+  let generation=events.slice(consentStart).filter(e=>e.event==="fixture_generation");
+  assert.equal(generation.length,1);
+  assert.equal(generation[0].stored_context,false,"Opted-out turn included stored context");
+  await page.locator("#conversation-stored-context").check();
+  await page.locator("#message").fill("Tell me about sketching landscapes.");
+  await action("#send");
+  generation=events.slice(consentStart).filter(e=>e.event==="fixture_generation");
+  assert.equal(generation.length,2);
+  assert.equal(generation[1].approved_quote,true,"Opted-in turn did not include retrieved approved evidence");
+  await page.screenshot({path:join(output,"real-workspace-stored-context.png"),fullPage:true});
+  await action("#end-session");
+  runs.push({name:"stored-context-consent",opt_out_no_stored_context:true,opt_in_approved_evidence:true});
   await nav("essay");await idle();
   await page.locator("#document-select").selectOption(documentId);
   await page.locator("#extract-consent").check();

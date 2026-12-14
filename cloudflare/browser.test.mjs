@@ -129,7 +129,7 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator('[data-work-view="settings"]').click();
     await page.locator("#settings-refresh").click();
     await page.waitForFunction(()=>document.querySelector("#remote-workspace").dataset.busy!=="true");
-    for(const id of ["voice-consent","voice-extract","conversation-consent","extract-consent","auto-extract"]){
+    for(const id of ["voice-consent","voice-extract","conversation-consent","extract-consent","auto-extract","voice-stored-context","conversation-stored-context"]){
      assert.ok(!await page.locator("#"+id).isChecked(),"Processing consent survived provider refresh: "+id);
     }
     await page.locator('[data-work-view="voice"]').click();
@@ -253,6 +253,9 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     }
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
+    assert.ok(!await page.locator("#conversation-stored-context").isChecked(),"Stored context was preauthorized");
+    await page.locator("#conversation-stored-context").check();
+    await page.locator("#conversation-stored-context").uncheck();
     assert.ok(!await page.locator("#auto-extract").isChecked(),"Extraction was preauthorized");
     assert.ok(await page.locator("#send").isDisabled(),"Local mandatory extraction lacks explicit consent");
     await page.locator("#auto-extract").check();
