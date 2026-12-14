@@ -253,6 +253,13 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     }
     await page.locator("#conversation-consent").check();
     await page.locator("#message").fill("<script>synthetic user content</script>");
+    assert.ok(!await page.locator("#auto-extract").isChecked(),"Extraction was preauthorized");
+    assert.ok(await page.locator("#send").isDisabled(),"Local mandatory extraction lacks explicit consent");
+    await page.locator("#auto-extract").check();
+    assert.ok(await page.locator("#send").isEnabled());
+    await page.locator("#auto-extract").uncheck();
+    assert.ok(await page.locator("#send").isDisabled(),"Revoked extraction consent must block send");
+    await page.locator("#auto-extract").check();
     await page.locator("#send").click();
     await page.locator("#conversation-transcript").getByText("Synthetic response.",{exact:true}).waitFor({timeout:30000});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Conversation layout overflows viewport");
