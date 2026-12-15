@@ -102,6 +102,7 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
   await page.locator("#pilot-save").click();
   await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.005000"));
   assert.ok(await page.locator("#probe").isDisabled(),"Insufficient validation quote must block paid probe");
+  page.once("dialog",dialog=>dialog.accept());
   await page.locator("#pilot-limit").fill("0.05");
   await page.locator("#pilot-save").click();
   await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.050000"));
