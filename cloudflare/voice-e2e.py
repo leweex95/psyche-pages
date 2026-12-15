@@ -129,7 +129,8 @@ class SyntheticConversationProvider:
         emit("fixture_generation", stored_context=any(
                  marker in section for section in evidence for marker in cross_session_headers),
              approved_quote=any("Relevant approved memories" in section and FIXTURE_QUOTES[0] in section
-                                for section in evidence))
+                                for section in evidence),
+             source_quote_present=any(q in m.content for q in FIXTURE_QUOTES for m in messages))
         return "The red kite is a useful test detail. Let us continue the fictional conversation."
 
     async def stream(self, messages, temperature, max_output_tokens):
