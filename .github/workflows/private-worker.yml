@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: f0947e602c2d9c1f1389d9283a9c439e92d74e5b
+          ref: aeebfbb1848612417ab511767baca309990d3093
           path: backend-fixture
           sparse-checkout: |
             src
@@ -128,7 +128,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: f0947e602c2d9c1f1389d9283a9c439e92d74e5b
+          ref: aeebfbb1848612417ab511767baca309990d3093
           path: backend-fixture
           persist-credentials: false
       - name: Install local-only voice test tooling
@@ -196,7 +196,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: f0947e602c2d9c1f1389d9283a9c439e92d74e5b
+          ref: aeebfbb1848612417ab511767baca309990d3093
           path: backend-fixture
           persist-credentials: false
       - name: Install local-only workspace test dependencies
