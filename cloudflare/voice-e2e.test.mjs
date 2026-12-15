@@ -23,17 +23,21 @@ async function terminate(proc){
  await Promise.race([new Promise(r=>proc.once("exit",r)),pause(3000)]);
  if(proc.exitCode===null)proc.kill("SIGKILL");
 }
-test("real speech through browser, Worker and backend: multiple turns and restart",{timeout:780000},async()=>{
+const mode=process.env.PSYCHE_E2E_MODE||"full";
+assert.ok(["full","workspace-only"].includes(mode),"Unknown acceptance mode");
+const workspaceOnly=mode==="workspace-only";
+test(workspaceOnly?"isolated real workspace without speech or live providers":"real speech through browser, Worker and backend: multiple turns and restart",{timeout:780000},async()=>{
  const state=await mkdtemp(join(tmpdir(),"psyche-real-voice-"));
  const output=resolve(process.env.PSYCHE_VOICE_ARTIFACTS||join(state,"artifacts"));
- const modelRoot=resolve(process.env.PSYCHE_VOICE_MODEL_ROOT);
+ const modelRoot=workspaceOnly?join(state,"workspace-data"):resolve(process.env.PSYCHE_VOICE_MODEL_ROOT);
+ if(workspaceOnly)await mkdir(modelRoot);
  const port=8791,host=new URL(origin).hostname;
  await mkdir(output,{recursive:true});
  const events=[],runs=[],errors=[];
  const clock=performance.now();
  const now=()=>Math.round(performance.now()-clock);
  const limits={preload_ms:120000,warm_ready_ms:20000,recognition_to_completion_ms:30000};
- let preloadMs=null;
+ let preloadMs=null,passed=false;
  let agent,worker,browser,page,workerLog="",agentLog="",tail="";
  const request=(path,{method="GET",headers={}}={})=>new Promise((resolve,reject)=>{
   const req=https.request({hostname:"127.0.0.1",port,path,method,headers:{Host:host,...headers},
@@ -58,19 +62,23 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   assert.equal(callback.headers.location,"/");
   const cookie=callback.headers["set-cookie"].find(x=>x.startsWith(authCookie+"=")).split(";")[0].split("=")[1];
   const preloadStarted=now();
-  agent=spawn(process.env.PSYCHE_FIXTURE_PYTHON,["voice-e2e.py",String(port),modelRoot],{env:{...process.env,HF_HUB_OFFLINE:"1",TRANSFORMERS_OFFLINE:"1",HF_HUB_DISABLE_TELEMETRY:"1"},stdio:["ignore","pipe","pipe"]});
+  agent=spawn(process.env.PSYCHE_FIXTURE_PYTHON,["voice-e2e.py",String(port),modelRoot,...(workspaceOnly?["workspace-only"]:[])],{env:{...process.env,HF_HUB_OFFLINE:"1",TRANSFORMERS_OFFLINE:"1",HF_HUB_DISABLE_TELEMETRY:"1"},stdio:["ignore","pipe","pipe"]});
   agent.stdout.on("data",chunk=>{tail+=chunk.toString();let i;while((i=tail.indexOf("\n"))>=0){const line=tail.slice(0,i);tail=tail.slice(i+1);try{const e=JSON.parse(line);events.push({...e,at_ms:now()})}catch{}}});
   agent.on("error",e=>{agentLog+=String(e)});
   agent.stderr.on("data",b=>{agentLog=(agentLog+b).slice(-4000)});
-  await until(()=>{check();return count("models_ready")>=1},120000,"Local model preload timed out");
-  preloadMs=now()-preloadStarted;
-  assert.ok(preloadMs<=limits.preload_ms,"Model preload exceeded limit");
+  if(workspaceOnly){
+   await until(()=>{check();return count("workspace_ready")===1},30000,"Isolated workspace bridge failed to initialize");
+  }else{
+   await until(()=>{check();return count("models_ready")>=1},120000,"Local model preload timed out");
+   preloadMs=now()-preloadStarted;
+   assert.ok(preloadMs<=limits.preload_ms,"Model preload exceeded limit");
+  }
   const chrome=process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:process.platform==="win32"?{channel:"chrome"}:{executablePath:"/usr/bin/google-chrome"};
   browser=await chromium.launch({...chrome,args:[
    "--no-sandbox","--no-proxy-server","--host-resolver-rules=MAP "+host+" 127.0.0.1:"+port,
-   "--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream",
+   ...(workspaceOnly?[]:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream",
    "--use-file-for-fake-audio-capture="+join(modelRoot,"microphone.wav"),
-   "--autoplay-policy=no-user-gesture-required"
+   "--autoplay-policy=no-user-gesture-required"])
   ]});
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1365,height:900}});
   await context.addCookies([{name:authCookie,value:cookie,url:origin,secure:true,httpOnly:true,sameSite:"Lax"}]);
@@ -85,6 +93,25 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   await page.locator("#remote-workspace").waitFor({state:"visible",timeout:30000});
   assert.ok(await page.locator("#view-voice").isVisible(),"Workspace should open directly in voice");
   assert.equal(await page.locator("#voice-mode").inputValue(),"test");
+  const configureFixtureProvider=async()=>{
+  await page.locator("#voice-setup").click();
+  assert.ok(await page.locator("#view-settings").isVisible());
+  page.once("dialog",dialog=>dialog.accept());
+  assert.ok(await page.locator("#probe").isDisabled(),"Paid validation must require budget");
+  await page.locator("#pilot-limit").fill("0.005");
+  await page.locator("#pilot-save").click();
+  await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.005000"));
+  assert.ok(await page.locator("#probe").isDisabled(),"Insufficient validation quote must block paid probe");
+  page.once("dialog",dialog=>dialog.accept());
+  await page.locator("#pilot-limit").fill("0.05");
+  await page.locator("#pilot-save").click();
+  await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.050000"));
+  page.once("dialog",dialog=>dialog.accept());
+  await page.locator("#probe").click();
+  await page.waitForFunction(()=>document.querySelector("#probe-status").textContent.startsWith("Validated"),{},{timeout:20000});
+  await page.screenshot({path:join(output,"real-workspace-settings.png"),fullPage:true});
+  };
+  if(!workspaceOnly){
   await page.locator("#voice-consent").check();
   for(const [name,target] of [["desktop",3],["mobile-width-restart",2]]){
    if(name!=="desktop")await page.setViewportSize({width:390,height:844});
@@ -238,18 +265,7 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   assert.equal(count("fixture_generation"),0,"Diagnostic invoked conversation provider");
   assert.equal(count("fixture_persistence"),0,"Diagnostic accessed conversation storage");
   await pause(2500);
-  // From the actual voice-first UI, validate the fixture provider, select
-  // conversation and run real speech through the production orchestrator.
-  await page.locator("#voice-setup").click();
-  assert.ok(await page.locator("#view-settings").isVisible());
-  page.once("dialog",dialog=>dialog.accept());
-  assert.ok(await page.locator("#probe").isDisabled(),"Paid validation must require budget");
-  await page.locator("#pilot-limit").fill("0.05");
-  await page.locator("#pilot-save").click();
-  await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Limit $0.050000"));
-  page.once("dialog",dialog=>dialog.accept());
-  await page.locator("#probe").click();
-  await page.waitForFunction(()=>document.querySelector("#probe-status").textContent.startsWith("Validated"),{},{timeout:20000});
+  await configureFixtureProvider();
   await page.locator('[data-work-view="voice"]').click();
   await page.locator("#voice-mode").selectOption("conversation");
   await page.locator("#voice-method").selectOption("supportive");
@@ -274,6 +290,9 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   const persistence=events.filter(e=>e.event==="fixture_persistence").at(-1);
   assert.ok(persistence.delivered_users>=3&&persistence.delivered_assistants>=3,"Delivered conversation not persisted");
   runs.push({name:"full-conversation-offline-provider",ready_ms:conversationReady,completed_turns:count("turn_completed")-conversationTurns,persistence});
+  }else{
+   await configureFixtureProvider();
+  }
   // Continue in the actual workerd/SQLite/Python stack, never FakeDB.
   // Synthetic provider outputs exercise real dispatch, orchestration, source
   // validation, durable extraction, proposals, review and persistence.
@@ -440,15 +459,20 @@ test("real speech through browser, Worker and backend: multiple turns and restar
   assert.equal(await page.locator("#pair-key").inputValue(),"");
   assert.ok(await page.evaluate(()=>localStorage.length===0&&sessionStorage.length===0));
   runs.push({name:"full-workspace-offline-provider",text_turns:2,extraction_calls:count("fixture_extraction"),consolidation_calls:count("fixture_consolidation")});
+  if(workspaceOnly){
+   assert.equal(count("models_ready"),0,"Workspace-only mode unexpectedly loaded speech models");
+   for(const kind of ["recognition","synthesis","turn_completed","fixture_persistence"])assert.equal(count(kind),0,"Unexpected voice event: "+kind);
+  }
   assert.deepEqual(errors,[]);
-  console.log("Voice timing metrics:",JSON.stringify({platform:process.platform,preload_ms:preloadMs,runs}));
+  console.log("Isolated acceptance metrics:",JSON.stringify({mode,platform:process.platform,preload_ms:preloadMs,runs}));
   await context.close();
+  passed=true;
  }catch(e){
-  if(page)await page.screenshot({path:join(output,"real-voice-failure.png"),fullPage:true}).catch(()=>{});
+  if(page)await page.screenshot({path:join(output,workspaceOnly?"real-workspace-failure.png":"real-voice-failure.png"),fullPage:true}).catch(()=>{});
   console.error("Fixture failure:",e.message,"Worker:",workerLog,"Agent:",agentLog);
   throw e;
  }finally{
-  await writeFile(join(output,"real-voice-results.json"),JSON.stringify({platform:process.platform,limits,preload_ms:preloadMs,runs,events,page_errors:errors},null,2));
+  await writeFile(join(output,workspaceOnly?"real-workspace-results.json":"real-voice-results.json"),JSON.stringify({mode,passed,provider:"synthetic-offline",platform:process.platform,limits,preload_ms:preloadMs,runs,events,page_errors:errors},null,2));
   await browser?.close();
   await terminate(agent);await terminate(worker);
   await rm(state,{recursive:true,force:true});
