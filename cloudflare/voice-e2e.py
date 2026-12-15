@@ -28,7 +28,11 @@ ORIGIN = "https://psyche-private.fixture.workers.dev"
 KEY = bytes(range(32))
 PORT = int(sys.argv[1])
 ROOT = Path(sys.argv[2]).resolve()
+assert len(sys.argv) in (3, 4) and (len(sys.argv) == 3 or sys.argv[3] == "workspace-only")
+WORKSPACE_ONLY = len(sys.argv) == 4
 assert 1024 < PORT < 65536 and ROOT.is_dir()
+if WORKSPACE_ONLY:
+    assert not any(ROOT.iterdir()), "Workspace-only acceptance requires a fresh disposable root"
 TLS = ssl._create_unverified_context()  # restricted to explicit loopback below
 import dotenv
 dotenv.load_dotenv = lambda *a, **k: None
@@ -263,8 +267,21 @@ app = RemoteApplication(path=ROOT / "fixture-settings", read=read, write=write,
 client = RemoteBridgeClient(ORIGIN, "B" * 43, KEY, app=app,
                             guard=ReplayGuard(ROOT / "fixture-replay", read, write),
                             opener=LoopbackOpener())
-client.voice = RemoteVoice(ORIGIN, "B" * 43, KEY, app, connector=LoopbackSocket, components=components)
-client.voice.warm()
+if WORKSPACE_ONLY:
+    class NoVoiceInWorkspaceOnly:
+        active = False
+
+        def prepare(self, *_args):
+            raise AssertionError("Voice is outside workspace-only acceptance")
+
+        def stop(self):
+            pass
+
+    client.voice = NoVoiceInWorkspaceOnly()
+    emit("workspace_ready")
+else:
+    client.voice = RemoteVoice(ORIGIN, "B" * 43, KEY, app, connector=LoopbackSocket, components=components)
+    client.voice.warm()
 try:
     while True:
         client.step()
