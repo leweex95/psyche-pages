@@ -496,7 +496,23 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
    for(const kind of ["recognition","synthesis","turn_completed","fixture_persistence"])assert.equal(count(kind),0,"Unexpected voice event: "+kind);
   }
   assert.deepEqual(errors,[]);
-  console.log("Isolated acceptance metrics:",JSON.stringify({mode,platform:process.platform,preload_ms:preloadMs,runs}));
+  let transport=null;
+  if(!workspaceOnly){
+   // The full suite creates exactly six sockets: desktop, narrow restart,
+   // deliberate disconnect, fresh recovery, interruption and conversation.
+   // Require complete evidence, never turn a reconnect/retry into a pass.
+   await until(()=>socketEvents.filter(e=>e.event==="browser_socket_close").length>=6,5000,"Missing native socket close evidence");
+   const opens=socketEvents.filter(e=>e.event==="browser_socket_open");
+   const closes=socketEvents.filter(e=>e.event==="browser_socket_close");
+   const faults=socketEvents.filter(e=>e.event==="browser_socket_error");
+   assert.deepEqual(opens.map(e=>e.index).sort((a,b)=>a-b),[0,1,2,3,4,5],"Unexpected native socket openings");
+   assert.deepEqual(closes.map(e=>e.index).sort((a,b)=>a-b),[0,1,2,3,4,5],"Missing or unexpected native socket closures");
+   assert.equal(faults.length,0,"Unexpected browser transport error event");
+   transport={opened:opens.length,closed:closes.length,browser_error_events:faults.length,
+    clean_closes:closes.filter(e=>e.clean).length,close_codes:closes.map(e=>e.code),
+    backend_close_events:events.filter(e=>e.event==="backend_socket_closed").length};
+  }
+  console.log("Isolated acceptance metrics:",JSON.stringify({mode,platform:process.platform,preload_ms:preloadMs,runs,transport}));
   await context.close();
   passed=true;
  }catch(e){
