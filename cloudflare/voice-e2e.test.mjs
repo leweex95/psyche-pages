@@ -386,6 +386,7 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
   generation=events.slice(consentStart).filter(e=>e.event==="fixture_generation");
   assert.equal(generation.length,2);
   assert.equal(generation[1].approved_quote,true,"Opted-in turn did not include retrieved approved evidence");
+  assert.equal(generation[1].source_quote_present,true,"Positive control: fixture source must reach provider input before deletion");
   await page.screenshot({path:join(output,"real-workspace-stored-context.png"),fullPage:true});
   await action("#end-session");
   runs.push({name:"stored-context-consent",opt_out_no_stored_context:true,opt_in_approved_evidence:true});
@@ -433,6 +434,21 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
   await nav("memory");await idle();
   assert.equal(await findMemory(quotes[0]).count(),0,"Deleted source memory remains active");
   // User corrections may retain independent provenance; do not assume source deletion removes them.
+  // Verify original deleted source quotes are absent from actual provider input
+  // in a fresh opted-in session, not merely absent from the memory list.
+  await nav("conversation");await idle();
+  await action("#new-session");
+  await page.locator("#conversation-consent").check();
+  await page.locator("#conversation-stored-context").check();
+  const afterDeletion=events.length;
+  await page.locator("#message").fill("Tell me about sketching landscapes and relaxing after work.");
+  await action("#send");
+  const deletionGeneration=events.slice(afterDeletion).filter(e=>e.event==="fixture_generation");
+  assert.equal(deletionGeneration.length,1,"Expected one generation after deletion");
+  assert.equal(deletionGeneration[0].source_quote_present,false,"Deleted source quote reached the provider in a new session");
+  await page.screenshot({path:join(output,"real-workspace-deletion-context.png"),fullPage:true});
+  await action("#end-session");
+  runs.push({name:"deleted-source-context",positive_control:true,deleted_source_absent:true});
   await page.setViewportSize({width:390,height:844});
   await pause(2500);
   await page.locator('[data-work-view="timeline"]').click();
