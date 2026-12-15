@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: 2f63a0b505dc158e66d891f48bf8549486e915a6
+          ref: 2a819b4dd11151e6c35f92446a4a9f1d96d1e57e
           path: backend-fixture
           sparse-checkout: |
             src
@@ -128,7 +128,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: 2f63a0b505dc158e66d891f48bf8549486e915a6
+          ref: 2a819b4dd11151e6c35f92446a4a9f1d96d1e57e
           path: backend-fixture
           persist-credentials: false
       - name: Install local-only voice test tooling
@@ -164,3 +164,62 @@ jobs:
           path: ${{ runner.temp }}/psyche-voice-artifacts/
           retention-days: 7
           if-no-files-found: ignore
+
+  isolated-workspace:
+    # Independently run the real text/memory stack even when speech fails.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: ../.workspace-venv/bin/python
+            artifact: isolated-workspace-linux
+          - os: windows-latest
+            python: ../.workspace-venv/Scripts/python.exe
+            artifact: isolated-workspace-windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: cloudflare
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: leweex95/psyche
+          ref: 2a819b4dd11151e6c35f92446a4a9f1d96d1e57e
+          path: backend-fixture
+          persist-credentials: false
+      - name: Install local-only workspace test dependencies
+        env:
+          WRANGLER_SEND_METRICS: "false"
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          npm install --no-save --package-lock=false wrangler@4.171.0 playwright@1.58.2 ws@8.18.3
+          python -m venv ../.workspace-venv
+          '${{ matrix.python }}' -m pip install -e '../backend-fixture[voice]'
+      - name: Independently verify real private workspace with synthetic provider
+        env:
+          PSYCHE_FIXTURE_PYTHON: ${{ matrix.python }}
+          PSYCHE_E2E_MODE: workspace-only
+          PSYCHE_VOICE_ARTIFACTS: ${{ runner.temp }}/psyche-workspace-artifacts
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+          HF_HUB_DISABLE_TELEMETRY: "1"
+        run: node --test voice-e2e.test.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/psyche-workspace-artifacts/
+          retention-days: 7
+          if-no-files-found: error
