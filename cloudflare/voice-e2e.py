@@ -85,6 +85,17 @@ class ObservedSocket:
     def __getattr__(self, name):
         return getattr(self.socket, name)
 
+    async def wait_closed(self):
+        await self.socket.wait_closed()
+        code = self.socket.close_code
+        reason = self.socket.close_reason or ""
+        # Only known categories, never peer reason text or connection metadata.
+        emit("backend_socket_closed",
+             code=code if type(code) is int and 1000 <= code <= 4999 else None,
+             reason_class="keepalive_timeout" if reason == "keepalive ping timeout" else
+             "relay_closed" if reason == "Voice connection closed" else
+             "empty" if not reason else "other")
+
     async def send(self, packet):
         value = self.reader.open(packet)
         await self.socket.send(packet)

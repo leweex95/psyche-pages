@@ -33,7 +33,7 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
  if(workspaceOnly)await mkdir(modelRoot);
  const port=8791,host=new URL(origin).hostname;
  await mkdir(output,{recursive:true});
- const events=[],runs=[],errors=[];
+ const events=[],runs=[],errors=[],socketEvents=[];
  const clock=performance.now();
  const now=()=>Math.round(performance.now()-clock);
  const limits={preload_ms:120000,warm_ready_ms:20000,recognition_to_completion_ms:30000};
@@ -85,6 +85,34 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
   await context.route("**/*",route=>route.request().url().startsWith(origin+"/")?route.continue():route.abort());
   page=await context.newPage();
   page.on("pageerror",e=>errors.push(String(e)));
+  // Observe every real native voice socket from the first session onward.
+  // Never proxy traffic, record URLs, payloads, tokens or arbitrary reasons.
+  // Close evidence is diagnostic only: unexpected closure still fails CI.
+  if(!workspaceOnly){
+   await page.exposeFunction("__recordVoiceTransport",value=>{
+    if(socketEvents.length>=256)return;
+    const {event,index,code,clean}=value;
+    if(!["open","close","error"].includes(event)||!Number.isSafeInteger(index)||index<0)return;
+    socketEvents.push({event:"browser_socket_"+event,index,at_ms:now(),
+     ...(event==="close"?{code:Number.isInteger(code)&&code>=1000&&code<=4999?code:null,clean:clean===true}:{})});
+   });
+   await page.addInitScript(()=>{
+    const NativeSocket=window.WebSocket;
+    window.__voiceTestSockets=[];
+    window.WebSocket=new Proxy(NativeSocket,{
+     construct(target,args,newTarget){
+      const socket=Reflect.construct(target,args,newTarget);
+      if(new URL(socket.url).pathname.startsWith("/api/voice/")){
+       const index=window.__voiceTestSockets.push(socket)-1;
+       for(const event of ["open","error","close"])socket.addEventListener(event,e=>{
+        void window.__recordVoiceTransport({event,index,code:event==="close"?e.code:null,clean:event==="close"?e.wasClean:null}).catch(()=>{});
+       });
+      }
+      return socket;
+     }
+    });
+   });
+  }
   await page.goto(origin+"/",{timeout:30000});
   await page.locator("#pair-open").waitFor({state:"visible"});
   await until(()=>page.locator("#pair-open").isEnabled(),30000,"Bridge not online");
@@ -145,20 +173,8 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
    await pause(2500);
   }
   assert.equal(count("voice_failure"),0);
-  // Track actual native browser sockets without Playwright's WebSocket
-  // routing proxy (which can break the fixture's loopback TLS/host mapping).
-  // Do not invoke the application's stop method: exercise its onclose path.
-  await page.evaluate(()=>{
-   const NativeSocket=window.WebSocket;
-   window.__voiceTestSockets=[];
-   window.WebSocket=new Proxy(NativeSocket,{
-    construct(target,args,newTarget){
-     const socket=Reflect.construct(target,args,newTarget);
-     if(new URL(socket.url).pathname.startsWith("/api/voice/"))window.__voiceTestSockets.push(socket);
-     return socket;
-    }
-   });
-  });
+  // The native sockets are already tracked from page initialization.
+  // Close the socket directly to exercise the real application's onclose path.
   const socketCount=()=>page.evaluate(()=>window.__voiceTestSockets.length);
   const startListening=async()=>{
    const before=await socketCount(),started=now();
@@ -485,10 +501,10 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
   passed=true;
  }catch(e){
   if(page)await page.screenshot({path:join(output,workspaceOnly?"real-workspace-failure.png":"real-voice-failure.png"),fullPage:true}).catch(()=>{});
-  console.error("Fixture failure:",e.message,"Worker:",workerLog,"Agent:",agentLog);
+  console.error("Fixture failure:",e.message,"Voice transport:",JSON.stringify({browser:socketEvents,backend:events.filter(e=>e.event==="backend_socket_closed")}),"Worker:",workerLog,"Agent:",agentLog);
   throw e;
  }finally{
-  await writeFile(join(output,workspaceOnly?"real-workspace-results.json":"real-voice-results.json"),JSON.stringify({mode,passed,provider:"synthetic-offline",platform:process.platform,limits,preload_ms:preloadMs,runs,events,page_errors:errors},null,2));
+  await writeFile(join(output,workspaceOnly?"real-workspace-results.json":"real-voice-results.json"),JSON.stringify({mode,passed,provider:"synthetic-offline",platform:process.platform,limits,preload_ms:preloadMs,runs,events,browser_socket_events:socketEvents,page_errors:errors},null,2));
   await browser?.close();
   await terminate(agent);await terminate(worker);
   await rm(state,{recursive:true,force:true});
