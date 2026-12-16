@@ -1,14 +1,9 @@
 name: Private Worker checks
 on:
   pull_request:
-    paths:
-      - 'cloudflare/**'
-      - '.github/workflows/private-worker.yml'
+    branches: [master]
   push:
     branches: [master]
-    paths:
-      - 'cloudflare/**'
-      - '.github/workflows/private-worker.yml'
 permissions:
   contents: read
 jobs:
@@ -25,7 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --version && node --test worker.test.mjs
+      - run: node --version && node --test worker.test.mjs companion-pins.test.mjs
       - name: Install pinned deployment and browser tooling
         env:
           WRANGLER_SEND_METRICS: 'false'

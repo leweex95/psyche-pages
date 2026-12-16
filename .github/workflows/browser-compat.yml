@@ -1,14 +1,9 @@
 name: Private workspace browser compatibility
 on:
   pull_request:
-    paths:
-      - 'cloudflare/**'
-      - '.github/workflows/browser-compat.yml'
+    branches: [master]
   push:
     branches: [master]
-    paths:
-      - 'cloudflare/**'
-      - '.github/workflows/browser-compat.yml'
 permissions:
   contents: read
 jobs:
