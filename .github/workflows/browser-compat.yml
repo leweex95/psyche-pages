@@ -1,14 +1,9 @@
 name: Private workspace browser compatibility
 on:
   pull_request:
-    paths:
-      - 'cloudflare/**'
-      - '.github/workflows/browser-compat.yml'
+    branches: [master]
   push:
     branches: [master]
-    paths:
-      - 'cloudflare/**'
-      - '.github/workflows/browser-compat.yml'
 permissions:
   contents: read
 jobs:
@@ -35,7 +30,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: eacc3b87b3ae08cdd8f92be62c0134960f806f56
+          ref: 39a8e7b0042531f55bde21deccde0c9d56516b66
           path: backend-fixture
           sparse-checkout: |
             src
