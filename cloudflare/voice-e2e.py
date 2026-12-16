@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPSHandler
 
-from psyche.cloud_bridge import NoRedirect
+from psyche.cloud_bridge import BridgeClient, NoRedirect
 from psyche.config import Config
 from psyche.remote_bridge import RemoteBridgeClient
 from psyche.remote_crypto import ReplayGuard
@@ -74,7 +74,19 @@ class LoopbackOpener:
         assert target.path in {"/bridge/poll", "/bridge/ack", "/bridge/workspace/poll", "/bridge/workspace/result"}
         mapped = Request(f"https://127.0.0.1:{PORT}" + target.path, data=request.data,
                          method=request.method, headers={**dict(request.header_items()), "Host": target.hostname})
-        return self.opener.open(mapped, timeout=timeout)
+        # Windows hosted workerd has exhibited a 12.6 s loopback poll.
+        # Avoid losing an atomic claim solely to local fixture scheduling.
+        # This is test-only; never retry the poll or extend production deadlines.
+        # Keep the browser operation and voice acceptance limits unchanged.
+        local_poll = sys.platform == "win32" and target.path == "/bridge/workspace/poll"
+        started = time.monotonic()
+        try:
+            return self.opener.open(mapped, timeout=max(timeout, 20) if local_poll else timeout)
+        finally:
+            elapsed = time.monotonic() - started
+            if local_poll and elapsed > timeout:
+                emit("fixture_slow_poll", elapsed_ms=round(elapsed * 1000),
+                     production_deadline_ms=round(timeout * 1000))
 
 
 class ObservedSocket:
@@ -295,9 +307,10 @@ else:
     client.voice = RemoteVoice(ORIGIN, "B" * 43, KEY, app, connector=LoopbackSocket, components=components)
     client.voice.warm()
 try:
-    while True:
-        client.step()
-        client._wait_next_poll(time.sleep)
+    # Exercise the production polling/backoff loop without a second voice warmup.
+    # No workspace operation is resubmitted: RemoteBridgeClient retains its
+    # claimed job/future and existing replay guard across transport failures.
+    BridgeClient.run(client, report=lambda message: emit("bridge_status", status=message))
 finally:
     client.executor.shutdown(wait=True)
     client.voice.stop()
