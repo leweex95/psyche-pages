@@ -475,7 +475,7 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
   assert.ok(await page.locator("#timeline-next").isDisabled());
   const card=page.locator("#timeline-items .memory-card").filter({hasText:"I enjoy drawing landscapes."});
   await card.locator("summary").click();
-  await card.getByRole("button",{name:"Inspect source"}).click();
+  await action('#timeline-items .memory-card:has-text("I enjoy drawing landscapes.") button:has-text("Inspect source")');
   await card.locator(".timeline-source").waitFor({state:"visible"});
   assert.equal(await card.locator(".timeline-source").textContent(),"I enjoy drawing landscapes.");
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),"Timeline overflows mobile layout");
