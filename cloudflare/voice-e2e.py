@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPSHandler
 
-from psyche.cloud_bridge import NoRedirect
+from psyche.cloud_bridge import BridgeClient, NoRedirect
 from psyche.config import Config
 from psyche.remote_bridge import RemoteBridgeClient
 from psyche.remote_crypto import ReplayGuard
@@ -295,9 +295,10 @@ else:
     client.voice = RemoteVoice(ORIGIN, "B" * 43, KEY, app, connector=LoopbackSocket, components=components)
     client.voice.warm()
 try:
-    while True:
-        client.step()
-        client._wait_next_poll(time.sleep)
+    # Exercise the production polling/backoff loop without a second voice warmup.
+    # No workspace operation is resubmitted: RemoteBridgeClient retains its
+    # claimed job/future and existing replay guard across transport failures.
+    BridgeClient.run(client, report=lambda message: emit("bridge_status", status=message))
 finally:
     client.executor.shutdown(wait=True)
     client.voice.stop()
