@@ -106,6 +106,8 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#remote-workspace").waitFor({state:"visible",timeout:20000});
     assert.ok(await page.locator("#view-voice").isVisible(),"Unlock should land directly in Voice");
     assert.ok(await page.locator("#voice-start").isDisabled(),"No microphone consent yet");
+    await page.locator("#models-prepare").click();
+    await page.waitForFunction(()=>document.querySelector("#models-status").textContent.includes("loaded and verified"));
     await page.locator("#voice-setup").click();
     assert.ok(await page.locator("#view-settings").isVisible());
     await page.locator("#key-deepseek").fill("synthetic-api-key-marker");

@@ -121,6 +121,8 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
   await page.locator("#remote-workspace").waitFor({state:"visible",timeout:30000});
   assert.ok(await page.locator("#view-voice").isVisible(),"Workspace should open directly in voice");
   assert.equal(await page.locator("#voice-mode").inputValue(),"test");
+  await page.locator("#models-prepare").click();
+  await page.waitForFunction(()=>document.querySelector("#models-status").textContent.includes("loaded and verified"));
   const configureFixtureProvider=async()=>{
   await page.locator("#voice-setup").click();
   assert.ok(await page.locator("#view-settings").isVisible());
