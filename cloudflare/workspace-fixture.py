@@ -21,6 +21,7 @@ from psyche.config import Config
 from psyche.remote_bridge import RemoteBridgeClient
 from psyche.remote_crypto import ReplayGuard
 from psyche.remote_workspace import RemoteApplication
+from psyche import model_setup
 from test_web import FakeDB
 
 local = sys.argv[1]
@@ -113,6 +114,8 @@ budget_directory = tempfile.TemporaryDirectory(prefix="psyche-browser-budget-")
 app = RemoteApplication(path=Path(budget_directory.name) / "synthetic-vault", read=read, write=write,
                         base_config=lambda: base.model_copy(deep=True),
                         database=lambda path: db, probe=probe)
+model_setup.prepare = lambda config, body: {"ready": True, "selected": {
+    key: body[key] for key in ("stt_model", "english_voice", "hungarian_voice", "embedding_model")}}
 app.app.turn = turn
 guard = ReplayGuard(Path("synthetic-replay"), read, write)
 client = RemoteBridgeClient("https://psyche-private.fixture.workers.dev", "B" * 43,

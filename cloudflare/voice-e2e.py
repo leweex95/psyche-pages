@@ -16,6 +16,7 @@ from psyche.remote_bridge import RemoteBridgeClient
 from psyche.remote_crypto import ReplayGuard
 from psyche.remote_voice import RemoteVoice, VoiceCipher, SpeechModelCache, local_components
 from psyche.remote_workspace import RemoteApplication
+from psyche import model_setup
 from psyche.llm.base import ProviderCapabilities
 from psyche.safety import SafetyAssessment
 from psyche.memory.extractor import ExtractionResult
@@ -288,6 +289,8 @@ def write(path, value):
 app = RemoteApplication(path=ROOT / "fixture-settings", read=read, write=write,
                         base_config=lambda: config.model_copy(deep=True),
                         database=synthetic_database, probe=synthetic_probe)
+model_setup.prepare = lambda selected_config, body: {"ready": True, "selected": {
+    key: body[key] for key in ("stt_model", "english_voice", "hungarian_voice", "embedding_model")}}
 client = RemoteBridgeClient(ORIGIN, "B" * 43, KEY, app=app,
                             guard=ReplayGuard(ROOT / "fixture-replay", read, write),
                             opener=LoopbackOpener())
