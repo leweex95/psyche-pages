@@ -12,6 +12,7 @@ if not speech.is_file():
     raise RuntimeError("Missing common independently generated speech fixture")
 LocalWhisperTranscriber("base", root / "models" / "faster-whisper").prepare()
 LocalPiperSynthesizer("en_US-lessac-medium", root / "models" / "piper").prepare()
+LocalPiperSynthesizer("hu_HU-anna-medium", root / "models" / "piper").prepare()
 with wave.open(str(speech), "rb") as f:
     assert f.getnchannels() == 1 and f.getsampwidth() == 2
     rate, pcm = f.getframerate(), f.readframes(f.getnframes())
