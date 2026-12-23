@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: leweex95/psyche
-          ref: d7118a81228ea3ab50520fd3ce0ac16b27f44ceb
+          ref: 957cfec6cc3c3e7402708c0c4a1201f71b0cbb9c
           path: backend-fixture
           sparse-checkout: |
             src
