@@ -126,7 +126,7 @@ test(workspaceOnly?"isolated real workspace without speech or live providers":"r
   const configureFixtureProvider=async()=>{
   await page.locator("#voice-setup").click();
   assert.ok(await page.locator("#view-settings").isVisible());
-  await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Shared admission"));
+  await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Provider billing is unverified"));
   assert.ok(await page.locator("#probe").isEnabled(),"Priced synthetic validation is available");
   page.once("dialog",dialog=>dialog.accept());
   await page.locator("#probe").click();

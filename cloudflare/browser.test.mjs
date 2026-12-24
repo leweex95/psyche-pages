@@ -116,7 +116,7 @@ test("login, private shell, round trip, sign out, desktop/mobile screenshots",as
     await page.locator("#settings-save").click();
     await page.locator("#key-deepseek").waitFor();
     await page.waitForFunction(()=>document.querySelector("#key-deepseek").placeholder.startsWith("Configured"));
-    await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Shared admission"));
+    await page.waitForFunction(()=>document.querySelector("#pilot-status").textContent.includes("Provider billing is unverified"));
     assert.ok(await page.locator("#probe").isEnabled(),"Priced synthetic validation is available");
     assert.equal(await page.locator("#pilot-limit").count(),0);
     await page.locator("#probe").click();
